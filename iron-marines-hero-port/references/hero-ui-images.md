@@ -147,7 +147,7 @@ thumb / map_icon / room_portrait / viper_portrait。
 ⇒ 新英雄取号前**必须查全库**：
 
 ```bash
-grep -rn 'name = "hero_room_thumbs_00\|name = "mapButtons_portrait_hero_00' --include=*.lua KingdomRushDove/mods/local/
+grep -rn 'name = "hero_room_thumbs_00\|name = "mapButtons_portrait_hero_00' --include=*.lua mods/local/
 ```
 
 ⚠ **必须带 `name =`**，否则混入 `hero_stats_enhanced` 对本体帧的**引用**（读，非注册），无法判断真实冲突。

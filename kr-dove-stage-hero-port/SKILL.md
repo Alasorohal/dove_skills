@@ -1,6 +1,6 @@
 ---
 name: kr-dove-stage-hero-port
-description: 把《王国保卫战 Dove 版》的舞台英雄（stage_hero，如 218 关 hero_stage_218_denas）移植为局外可选英雄插件的成套步骤与必背坑：模板派生并删舞台标志、花名册三处注入（map_data.hero_data 缩略图 / hero_room_view 插 portrait_<名> 大立绘且须在 portrait_hero_name_label 之前 / strings.hero_room_special 殿堂技能介绍，loaded 优先 + type 校验 + E.load 钩子时机）、入口文件必须 return hook（否则 plugin_main.lua:72 静默跳过）、舞台模板全无的经验系统三件套（xp_gain_factor / SU.hero_level_up 每帧结算 / fn_level_up 必须幂等）、update 必须包成外层协程（引擎只 create 一次、每帧 resume 同一个 ⇒ "每帧覆写"是幻觉）、未解锁技能用每帧顶 ts 且禁用 ts=tick_ts（会让 auto_rally 失效）、护甲走 health.raw_armor + SU.update_armor、回满血 = hp_max × GS.soldier_regen_factor、召唤物 controable=true 走 F 键原生调集、必补 vis.flags |= F_HERO。触发词：舞台英雄移植、stage_hero、hero_stage_218_denas、可选英雄、殿堂大立绘空白、殿堂技能介绍没字、hero_room_special、经验不涨、升级不结算、fn_level_up、技能永远不发动、自动调集失效、hero_denas_warlord。
+description: 把《王国保卫战 Dove 版》的舞台英雄（stage_hero，如 218 关 hero_stage_218_denas）移植为局外可选英雄插件的成套步骤与必背坑：模板派生并删舞台标志、花名册走 heroes.registry 注册声明（HEROES:register 的 room 解锁条件 `available={mode="level",gen=…,level=…}` / 缩略图与殿堂大立绘 / name_style 名字着色 / 资源按 scene 声明 `resources.game`+`resources.map` / 模板 room_special_order + i18n 殿堂技能介绍；老写法 map_data.hero_data、hero_names_config、kui_db 插桩、strings.hero_room_special、room.available_level、扁平 required_textures/screen_map_*、from_kr 号段回落 全部已废弃）、入口文件必须 return hook（否则 plugin_main.lua:75 静默跳过）、舞台模板全无的经验系统三件套（xp_gain_factor / SU.hero_level_up 每帧结算 / fn_level_up 必须幂等）、update 必须包成外层协程（引擎只 create 一次、每帧 resume 同一个 ⇒ "每帧覆写"是幻觉）、未解锁技能用每帧顶 ts 且禁用 ts=tick_ts（会让 auto_rally 失效）、护甲走 health.raw_armor + SU.update_armor、回满血 = hp_max × GS.soldier_regen_factor、召唤物 controable=true 走 F 键原生调集、必补 vis.flags |= F_HERO。触发词：英雄注册、HEROES:register、heroes.registry、register_module、舞台英雄移植、stage_hero、hero_stage_218_denas、可选英雄、英雄不解锁、available_level、room.available、resources.game、殿堂大立绘空白、殿堂缩略图空白、殿堂技能介绍没字、hero_room_special、经验不涨、升级不结算、fn_level_up、技能永远不发动、自动调集失效、hero_denas_warlord。
 agent_created: true
 ---
 
@@ -15,13 +15,63 @@ agent_created: true
 ## 步骤清单
 
 1. **模板派生**：`E:register_t("<新名>", "<舞台模板>")` —— quickcopy 深拷贝，删舞台标志（`tt.hero.stage_hero = nil` 等）不影响本体。
-2. **花名册注入（三处，缺一不可）**：
-   - `map_data.hero_data` 插条目 → 缩略图网格（`screen_map.hero_data` 是同表引用，`screen_map.lua:234`；殿堂遍历在 `:6588`）；
-   - HOOK `kui_db.get_table` 往 `hero_room_view` 模板的 `hero_portraits` 节点插 `portrait_<名>` 大立绘条目——`show_hero` 按 `"portrait_"..名` 匹配（`screen_map.lua:6766`），必须插在 `portrait_hero_name_label` **之前**（防名字被盖）。缺则点进去大立绘全 hidden 空白。
-   - **殿堂「技能介绍」**：`strings.hero_room_special[英雄名] = { [技能名按钮文字] = 点击显示的描述 }`（消费端 `screen_map.lua:7002-7093`，缺条目走 default 占位 ⇒ 殿堂无介绍）。**写法必须照成熟插件（viper:735 / zezitra:662 同款）**：`package.loaded["strings.hero_room_special"]` 优先（不主动触发重模块加载，其顶层 require entity_db/all.constants）+ fallback `pcall(require)` + **`type(x)=="table"` 校验**（loaded 被其他返厂旧插件污染成 number 时只降级不崩——gerald/zezitra 没防 number 实测崩）+ 执行时机放 **E.load 钩子**（entity_db 加载上下文），**别在 hook:init 主动 require**。
-3. **入口文件必须 `return hook` 结尾**（+ 对齐其他插件的 `hook:unload`）：否则 `plugin/plugin_main.lua:72` 只 `log.error("Must return table")` **静默跳过**——不弹窗、零反馈。判据：AppData 侧 `config.lua` 无 `last_used_at` ⇒ 游戏从未加载它。语法校验查不出（nil return 合法）。
-4. **跨关资源 + 特效家族**：`STAGE_EXOSKELETONS` 要覆盖技能特效/贴花的 Def 前缀（`hit_fx`/`hit_decal` 指向的 fx/decal 模板是全局的、实体能创建，但其 **exo 只在原关卡加载** ⇒ 报错 `animation X_run not found` 的 X 即缺的 exo 名；按 Def 名 grep `kr1/heroes.lua` 找家族全貌，备用档 `_1Def` 一并带上）。HOOK `director.load_texture_groups`（`item_name=="game"`）/`load_sound_groups` + `EXO:queue_load` + `exos_count=999999` 防卸载。
-5. **缺资源守卫**：引擎按 `hero_data` 拼 `go_<名>` 加载，不存在 ⇒ `preload_atlas_from_bytecode` 返回空表 + 音效组空组兜底（抄 `hero_viper.prevent_missing_resource_errors`）。
+2. **花名册 / 殿堂 / 资源：走 `heroes.registry` 注册声明（2026-10-28 起）**
+   `hook:init` 里 `register_module()` → `HEROES:register({...})`，引擎（`director:init` 调 `HEROES:init`）据此完成：
+   ```lua
+   local function register_module()
+       local HEROES = require("heroes.registry")
+       return HEROES:register({
+           name = HERO_NAME,
+           room = {
+               -- 解锁条件：世代 id + 该世代内的局部关卡号（2026-12 起官方写法；旧 available_level 已无消费）
+               available = { mode = "level", gen = "kr1", level = 12 },
+               -- 无条件解锁写 { mode = "default" }（缺省也会被 build_hero_data 补成 default）
+               stats = {8, 8, 0, 3},              -- 生命 / 伤害 / 射程 / 速度
+               -- ⚠ 不要写 thumb / icon / portrait 数字号段：2.1.0.4 起 registry 已清除这些无效字段，只用下面 *_image
+               thumb_image = "hero_room_thumbs_0007",
+               icon_image  = "mapButtons_portrait_hero_0007",
+               portrait_image = "portrait_notxt_0007",
+           },
+           name_style = { margin = 0, p1 = 0, p2 = 0.5,
+               c1 = {0,0,0,255}, c2 = {255,200,185,255}, c3 = {210,40,40,255},
+               outline = {107,65,0,255}, outline_thickness = 2.5,
+               glow = {255,90,70,255}, glow_thickness = 1 },
+           -- 资源按 scene 声明（2.1.0.9 起；旧扁平 required_textures/screen_map_* 已删）
+           resources = {
+               game = {                                  -- 跨关资源 + 特效家族
+                   required_textures      = STAGE_TEXTURE_GROUPS,
+                   plugin_required_textures = {},         -- ⚠ 必写，漏了 director.lua:834 pairs(nil)
+                   required_sounds        = STAGE_SOUND_GROUPS,
+                   plugin_required_sounds = {},
+                   required_exoskeletons  = STAGE_EXOSKELETONS,
+                   plugin_required_exoskeletons = {},
+               },
+               map = {                                   -- 大地图/殿堂 UI 资源（原 screen_map_*）
+                   required_textures = {}, plugin_required_textures = {},
+                   required_sounds = {},   plugin_required_sounds = {},
+                   required_exoskeletons = {}, plugin_required_exoskeletons = {},
+               },
+           },
+       })
+   end
+   ```
+   - **缩略图 / 大立绘 / 图标三张图必须显式给**（行号基准 2.1.2.0）：`room.thumb_image`（`HeroRoomView` 缩略图网格）、`room.portrait_image`（殿堂大立绘，`refresh_hero_portraits` `screen_map.lua:6758-6794` 只看 `data.portrait_image`，命中才建 `portrait_<名>` 节点）、`room.icon_image`（大地图英雄按钮）。⚠ **2.1.2.0 已无 `from_kr` 号段回落**（旧 `splicing_from_kr(from_kr,"hero_room_thumbs_%04d")` 那条路没了；`from_kr` 现在只剩图鉴/科技图标用）⇒ 不写就是空白，别指望引擎按号段补。
+   - **解锁条件**：`room.available = {mode="level", gen="kr1", level=6}`；`gen` 是**字符串**（殿堂文案 `screen_map.lua:7096` 直接 `hd.available.gen:upper()`），`level` 是该世代内的局部关卡号。无条件写 `{mode="default"}`。
+   - **名字着色**：`name_style`（`build_hero_name_style` `screen_map.lua:6412`，消费 `module.name_style` `:6449`）。
+   - **殿堂技能介绍**：**写注册模块级** `room_special_order = {"KEY1","KEY2"}`（与官方范例 `kr1/heroes/hero_gerald/init.lua` 一致；2.1.2.0 消费端 = `screen_map.lua:6648` 读 `module.room_special_order`，`get_hero_room_special` 在 `:6654`）。⚠ 模板侧 `tt.hero.room_special_order`（如旧 `kr1/heroes.lua` 那种写法）在 2.1.0.4 起**全库零消费**（本体 98 个 `kr1/heroes/*/init.lua` 全写在模块侧、写 `skills=` 的 0 个）；写错侧的症状 = `module.room_special_order == nil` ⇒ `#order == 0` ⇒ 殿堂只显示兜底 `HERO_ROOM_PROCESSING`（`:6669`）。**给本体英雄补/改殿堂技能列表**则运行时改写注册表：`HEROES:get("<name>").room_special_order = {...}`。文案写 i18n
+     `HERO_ROOM_<i18n_key 去掉 HERO_ 前缀>_<KEY>_NAME` / `_DESC`（前缀拼接 `screen_map.lua:6646`）。
+     ⚠ 文案要在 **`hook:init`** 就注入（`pcall(require, "<entry>.scripts.localization")`）——
+     玩家可能先进地图开殿堂，此时 `E.load` 还没跑。
+   - ⚠ `local HERO_NAME` 必须声明在 `register_module` **之前**（否则取到全局 nil，静默注册失败）。
+   - 老写法（`add_hero_to_map_data` / `hero_names_config` / `kui_db` 插桩 / `strings.hero_room_special`）
+     在新本体里已无消费点，全部废弃。
+3. **入口文件必须 `return hook` 结尾**（+ 对齐其他插件的 `hook:unload`）：否则 `plugin/plugin_main.lua:75`（2.1.1.4 是 :72）只 `log.error("Must return table")` **静默跳过**——不弹窗、零反馈。判据：AppData 侧 `config.lua` 无 `last_used_at` ⇒ 游戏从未加载它。语法校验查不出（nil return 合法）。
+4. **跨关资源 + 特效家族**（`resources.game` 的 6 键必须齐，漏 `plugin_required_textures` ⇒ `all/director.lua:834` `pairs(nil)` 崩）：`STAGE_EXOSKELETONS` 要覆盖技能特效/贴花的 Def 前缀（`hit_fx`/`hit_decal` 指向的 fx/decal 模板是全局的、实体能创建，但其 **exo 只在原关卡加载** ⇒ 报错 `animation X_run not found` 的 X 即缺的 exo 名；按 Def 名 grep `kr1/heroes/<名>/` 找家族全貌，备用档 `_1Def` 一并带上）。HOOK `director.load_texture_groups`（`item_name=="game"`）/`load_sound_groups` + `EXO:queue_load` + `exos_count=999999` 防卸载。
+5. **不再需要缺资源守卫**：注册了 module 的插件，`director` 只读 `resources_of(module, "game")`（`all/director.lua:41-43`），
+   **不再拼 `go_<模板名>`** ⇒ 原先 `prevent_missing_resource_errors`
+   （拦 `queue_load_atlas` / `load_atlas_new` + 建空音效组）可整段删除。⚠ 删守卫前先确认自己
+   注入的清单里没有本体**不存在**的图组（例：`boss_bull_king_hero` 曾把不存在的 `go_stage35`
+   塞进图集清单靠守卫兜着，守卫一删就报错）。
 6. **立绘/缩略图**：优先复用同形象可选英雄的 KR1 帧号（thumb/icon/portrait 同号），**零自有 UI 图注册**；不要写 `from_kr`。
 7. **信息条/文案键自带**：`HERO_<X>_NAME/SPECIAL/DESCRIPTION` 写 `i18n.msgs[locale]`（插件的 `locales/*.lua` 是死文件）。
 
@@ -29,7 +79,7 @@ agent_created: true
 
 1. **经验来源**：攻击/弹丸挂 `xp_gain_factor`（damage 绑定：`health.lua:627-634` 按 `damage_applied × factor` 喂 source 英雄，不需要 `hero.skills` 表）。⚠ `xp_from_skill` 只在引擎技能结算路径生效——本体脚本**手动 `create_entity` 发弹丸**的技能（如 `y_bombardement`）用不了，必须走弹丸系数。系数参照 KR1 原版档：普攻 1.6~4.8、二招 3.6~5、远程弹 2.4~2.9。
 2. **升级结算**：外层循环每帧 `SU.hero_level_up(store, this)`（可选英雄的 update 才有这段，舞台 update 没有 ⇒ 经验只进 `xp_queued` 永不结算）。
-3. **升级回调**：`hero.fn_level_up` 必须给（`script_utils.lua:1047` 升级时调用，缺了**升级瞬间必崩**）。⚠ KR1 满级开局 = `level_utils.lua:408` **for i=1..10 循环调 fn_level_up**——fn 里做的事必须幂等、按 `hero.level` 全量写。
+3. **升级回调**：`hero.fn_level_up` 必须给（2.1.2.0 = `all/script_utils.lua:1234`，2.1.1.4 是 :1047；升级时调用，缺了**升级瞬间必崩**）。⚠ KR1 满级开局 = `level_utils.lua:595`（2.1.1.4 是 :408）**for i=1..10 循环调 fn_level_up**——fn 里做的事必须幂等、按 `hero.level` 全量写。
 
 ## update 包装 = 外层协程（⭐ 核心结构）
 
@@ -64,4 +114,4 @@ agent_created: true
 - **召唤档位切换**：改 `timed_attacks.list[2].entity` 模板名即可（召唤脚本按 `dg.entity` 名 `create_entity`）；`initial_entity` 只在舞台开场路径消费（玩家局 `initial_squads_pos` 为空）。多档 = 注册多个深拷贝副本按等级换名。
 - **召唤物伤害不喂英雄经验**：source 是卫兵自身（`health.lua:628` 按 source 找英雄），与原版召唤物一致。
 - **必补 `vis.flags |= F_HERO`**：KR1 通用 hero 基类自带 `bor(F_HERO, F_FRIEND)`（`all/templates.lua:956`），而 **stage_hero 基类没有**、且舞台模板显式覆盖 `vis.flags = bor(F_BLOCK, F_FRIEND)`（heroes.lua:23330）⇒ 派生后 F_HERO 缺失，光环排除/敌人技能排除（vis_bans F_HERO）等不再把该单位当英雄。修复 = register 后 `tt.vis.flags = bor(tt.vis.flags or 0, F_HERO)`（增量 bor；先例 `soldier_veznan_demon`，heroes.lua:7330）。另注意：`hero_stats_enhanced` 等**按模板名硬编码名单**识别英雄的第三方插件，新英雄要单独找作者/自己加名单。
-- **插件 dev 目录位置注意**：`compare_plugin_sync.py` 默认 dev = `<root>/KingdomRushDove/mods/local/`；若源放在 `<root>/mods/local/` 必须显式 `--dev`。
+- **插件 dev 目录位置注意**：`compare_plugin_sync.py` 默认 dev = `<root>/mods/local/`；若源放在 `<root>/mods/local/` 必须显式 `--dev`。

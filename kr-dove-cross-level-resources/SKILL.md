@@ -159,6 +159,9 @@ end
 
 ## 关键注意事项
 
+- ⭐ **`hook.E.load` 里往 `game.required_textures` 塞组名赶不上首关**（2026-11-02 实证，weird_archer）：director 在进场景时读这张表（`director.lua:581`），而 `E:Load` 是关卡初始化、晚于它 ⇒ 只靠 arrayensure 首关图集缺失、第二关才生效。必须在 **director 现场**注入：HOOK `director.load_texture_groups`，`item_name == "game"` 时把组名塞进传入的 `groups`。但 **arrayensure 不能删**：director 的卸载路径（`:280`）按 `game.required_textures` 递减引用计数，纯 hook 注入（只进加载路径）会让图集 refcount 永不归零 = 切场景泄漏。两个都留：hook 保首关时序，arrayensure 保卸载平衡。
+- ⭐ **隐形 modifier 只挂 `AC(x, "render")` 不配 sprite ⇒ `animation idle not found` 裸名刷屏**（2026-11-02 实证，weird_archer 的 DOT 修饰器）：sprite 组件默认 `animated=true, prefix=nil, name="idle"`（`components.lua:170-174`），runtime 键就是裸 `"idle"`，每帧报错。修法 = **整个删掉 render 组件**（不是 `animated=false`——静态路径会拿 name 当图片名查 `I:s("idle")`，照样错）。引擎先例充分：`mod_damage` / `mod_teleport` / `mod_soldier_cooldown` 等一批 modifier 都不挂 render。删前确认脚本确实不碰 `this.render`。
+
 - **查贴图组名**：目标关卡的 `required_textures` 在 `kr1/data/levels/levelXXX_data.lua`（单行文件，用 python 正则 `required_textures\s*=\s*\{[^}]*\}` 提取）；用 `grep -c "<贴图名>" <组>.lua` 验证缺失贴图确实在该组。
 - **查 exo 名**：特效模板里 `render.sprites[1].exo = true` 的动画 = `kr1/data/exoskeletons/<前缀>.lua`（如 prefix "explosionDef" → explosionDef.lua，动画名 `explosionDef_idle`）。103 关等关卡的 `required_exoskeletons` 列表可直接参考。
 - **手动兜底注册 exo**（若 director hook 不可靠）：`EXO:load_lua("explosionDef")` + 仿 `EXO:load()` 逻辑注册动画到 `A.db`/`EXO.db`。**成功判据必须双条件**：`EXO.exos[name]` 存在 **且** `A.db[name.."_idle"]` 存在；失败要 `EXO.exos[name] = nil` 回滚，否则 director 通道的 `EXO:load()` 见 exos 已存在会跳过加载，动画永远缺失。调用时机放在**关卡内**（如控制器协程 init），确保 `A:load()` 已执行、注册不会被重置。
@@ -357,6 +360,32 @@ sprite 组件**默认 `name="idle"`**（`components.lua:180`），
 
 - 原版 `power_scorched_water` 也显式设了 `name="fireball_vapor"`（`templates.lua:1052`）。
 - 原版 `aura`/`lava` 基类不带 render 才免于此。
+
+### ⭐⭐⭐ 裁本体图集帧：`quad/trim/size` 的基准是 `a_size`，不是 DDS 真实尺寸（2026-11-07 实证）
+
+`lib/klove/atlas_binary.lua` 里 KRAB 记录的三类坐标都以 **`a_size`** 为基准：
+
+```
+u16 f_quad[4]   -- 帧在 atlas 里的裁剪矩形
+u16 a_size[2]   -- **坐标基准**（常见 2048）
+u16 trim[2]     -- 帧在「原始画布」里的位置（tk2d offsetX/Y）
+u16 size[2]     -- 原始画布尺寸
+```
+
+而磁盘上的 `xxx.dds` **可能是 `a_size` 的 2 倍（4096）**。⇒ 裁图必须乘比例：
+
+```python
+K = dds.width // a_size[0]          # 1 或 2
+crop = dds.crop((x*K, y*K, (x+w)*K, (y+h)*K))
+canvas.alpha_composite(crop, (trim[0]*K, trim[1]*K))   # 画布 size[0]*K x size[1]*K
+```
+
+- **不乘的后果**：读到隔壁图集的像素，预览出来是一堆"碎片"甚至完全无关的图（冰块、石板），
+  而帧名、帧数、动画定义全对得上 ⇒ 极易误判成「这套素材不是我要的」，白绕好几轮。
+- **锚点用逻辑坐标算，不要乘**：`anchor.x = px / size[0]`、`anchor.y = 1 - py / size[1]`（py 从上数）。
+- 现成工具：`.workbuddy/_krab_preview.py <bin> <帧名前缀> <输出png>`（已内建 K 换算 + 按 trim 还原整帧）。
+- ⚠ 只贴 `quad` 不按 `trim` 摆位置 → 看到散落碎片；`size` 可能是大画布而内容只占一小块，
+  预览要按所有帧 `trim` 的并集包围盒裁一刀再放大，否则看着像「什么都没有」。
 
 ### ⭐ KR1 图集 `alias` 已被 `image_db` 自动解引用（2026-10-03 更正旧结论）
 

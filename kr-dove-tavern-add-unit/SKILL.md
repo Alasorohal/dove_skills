@@ -6,7 +6,7 @@ agent_created: true
 
 # 酒馆新增召唤单位 Checklist
 
-工作副本：`KingdomRushDove/mods/local/mercenary_tavern/`（用户惯例：只改这份，AppData 用户自己同步）。
+工作副本：`mods/local/mercenary_tavern/`（用户惯例：只改这份，AppData 用户自己同步）。
 
 ## 注册链路（7 个触点，缺一即崩或不可见）
 

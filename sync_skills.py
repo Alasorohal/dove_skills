@@ -5,13 +5,14 @@
 用法：
     python sync_skills.py                # 源 -> 本目录，覆盖式刷新
     python sync_skills.py --dry-run      # 只列差异，不动任何文件
-    python sync_skills.py --src <目录>   # 指定技能库（默认 %USERPROFILE%\\.workbuddy\\skills）
+    python sync_skills.py --src <目录>   # 指定技能库（默认自动探测 <Dove工程>/mods/dove_skills，
+                                         #   探测不到再退回 %USERPROFILE%/.workbuddy/skills）
     python sync_skills.py --only kr-dove-ui-panel [--only ...]
     python sync_skills.py --skip-memory  # 只刷技能，不动 memory/ 下的约定快照
     python sync_skills.py --project <Dove工程根>   # 指定工程根（默认从本文件位置推导）
 
 行为：
-  · 只处理下面 SKILLS 白名单里的 15 个技能，其他技能（Vue/Compose 等）不碰
+  · 只处理下面 SKILLS 白名单里的 20 个技能，其他技能（Vue/Compose 等）不碰
   · 对白名单内的技能做「先删后拷」⇒ 源里删掉的附件在这里也会消失，不会留残骸
   · 绝不删除本目录下的 README.md、sync_skills.py 或任何非白名单内容
   · 源目录不存在的技能跳过并告警（不删本地副本，防止误清空）
@@ -24,21 +25,30 @@ import shutil
 import sys
 
 SKILLS = [
+    # 取数
     "kr-dove-enemy-data",
     "kr-dove-tech-tree-data",
     "kr-remaster-bytecode-decompile",
+    # 移植
     "kr-dove-tower-port",
     "kr-dove-kr6-powers-port",
-    "kr-dove-ui-panel",
     "iron-marines-hero-port",
     "kr-dove-stage-hero-port",
+    "kr-dove-hero-patch",
     "kr-dove-tavern-add-unit",
     "kr-dove-mobile-tower",
+    # 关卡 / 表现
     "kr-dove-level-waves",
     "kr-dove-cross-level-resources",
     "kr-dove-bullet-aoe-fx",
+    "kr-dove-ui-panel",
+    # 工程 / 交付 / 校验
     "kr-dove-plugin-config",
+    "kr-dove-plugin-delivery",
+    "kr-dove-hero-stats-bulk-add",
     "kr-dove-offline-lua-harness",
+    "kr-dove-damage-internals",
+    "kr-dove-engine-hard-rules",
 ]
 
 
@@ -61,23 +71,50 @@ def find_project_root(start):
     return ""
 
 
-def memory_sources(project):
-    """返回 [(源文件, 副本内文件名)]。只同步项目级约定，日志与用户级约定不参与。"""
+def find_skill_source(dst, project):
+    """技能库优先级：环境变量 KR_DOVE_SKILLS > <工程根>/mods/dove_skills > ~/.workbuddy/skills。
+
+    2026-12 起技能包的真源是工程的 mods/dove_skills（mods/local 才是插件开发源，
+    别混淆）；旧机器上只有 ~/.workbuddy/skills 的话退回它也能跑。
+    """
+    env = os.environ.get("KR_DOVE_SKILLS")
+    if env and os.path.isdir(env):
+        return env
+    if project:
+        cand = os.path.join(project, "mods", "dove_skills")
+        if os.path.isdir(cand):
+            return cand
+    return os.path.join(os.path.expanduser("~"), ".workbuddy", "skills")
+
+
+
+def memory_sources(project, explicit=None):
+    """返回 [(源文件, 副本内文件名)]。
+
+    2026-12 起**默认不再自动覆盖** memory/：本副本已按 2.1.2.0 手工修订，
+    比工程里的 `MEMORY.md`（某工具 8000 字符上限版，已压缩到 ~5k）更全。
+    要刷新必须显式给 `--memory <文件>`（或设 KR_DOVE_MEMORY），避免把更新版冲回旧稿。
+    """
+    if explicit:
+        return [(explicit, "项目级长期约定.md")]
+    env = os.environ.get("KR_DOVE_MEMORY")
+    if env and os.path.isfile(env):
+        return [(env, "项目级长期约定.md")]
     if not project:
         return []
     return [(os.path.join(project, ".workbuddy", "memory", "MEMORY.md"),
              "项目级长期约定.md")]
 
 
-def sync_memory(project, dst, dry_run):
-    """刷新 memory/ 下两份长期约定。返回 (更新数, 跳过数, 总字符数)。"""
+def sync_memory(project, dst, dry_run, explicit=None):
+    """刷新 memory/ 下长期约定。返回 (更新数, 跳过数, 总字符数)。"""
     outdir = os.path.join(dst, MEMORY_SUBDIR)
     if not os.path.isdir(outdir):
         os.makedirs(outdir)
     changed = skipped = 0
     total_chars = 0
     print("\n长期约定：")
-    for src, name in memory_sources(project):
+    for src, name in memory_sources(project, explicit):
         if not os.path.isfile(src):
             print("[skip] 源里没有 %s（%s）" % (name, src))
             skipped += 1
@@ -94,7 +131,7 @@ def sync_memory(project, dst, dry_run):
             shutil.copyfile(src, out)
             print("[sync] %-24s %s" % (name, state))
         changed += 1
-    for src, name in memory_sources(project):
+    for src, name in memory_sources(project, explicit):
         p = src if os.path.isfile(src) else os.path.join(outdir, name)
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as fh:
@@ -153,15 +190,19 @@ def count_files(root):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--src", default=os.path.join(os.path.expanduser("~"), ".workbuddy", "skills"))
+    ap.add_argument("--src", default=None,
+                    help="技能库目录（默认 <Dove工程>/mods/dove_skills，退回 ~/.workbuddy/skills）")
     ap.add_argument("--dst", default=os.path.dirname(os.path.abspath(__file__)))
     ap.add_argument("--only", action="append", default=None)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--project", default=None, help="Dove 工程根（默认从本文件位置推导）")
     ap.add_argument("--skip-memory", action="store_true", help="不刷新 memory/ 下的长期约定")
+    ap.add_argument("--memory", default=None,
+                    help="显式指定长期约定源文件（默认不同步 memory，避免把已修订版冲回旧稿）")
     args = ap.parse_args()
 
-    src = os.path.abspath(args.src)
+    project = os.path.abspath(args.project) if args.project else find_project_root(args.dst)
+    src = os.path.abspath(args.src) if args.src else find_skill_source(args.dst, project)
     dst = os.path.abspath(args.dst)
     if not os.path.isdir(src):
         sys.exit("源目录不存在：%s" % src)
@@ -222,11 +263,12 @@ def main():
         print("跳过 %d 个（源里不存在）。" % skipped)
 
     if not args.skip_memory:
-        project = os.path.abspath(args.project) if args.project else find_project_root(dst)
-        if not project:
+        if not args.memory and not os.environ.get("KR_DOVE_MEMORY"):
+            print("\n约定：跳过（memory/ 已按 2.1.2.0 手工修订；要覆盖请 --memory <文件>）")
+        elif not project and not args.memory:
             print("\n[warn] 定位不到 Dove 工程根，跳过长期约定；可用 --project <路径> 指定。")
         else:
-            m_changed, m_skip, m_chars = sync_memory(project, dst, args.dry_run)
+            m_changed, m_skip, m_chars = sync_memory(project, dst, args.dry_run, args.memory)
             if m_changed:
                 print("\n约定：%d 份已刷新%s（合计 %d 字符）"
                       % (m_changed, "（dry-run）" if args.dry_run else "", m_chars))

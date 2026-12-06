@@ -104,3 +104,26 @@ grep -n "UPGRADE_4_thunder" KingdomRushDove/_assets/kr1-desktop/strings/zh-Hans.
 - **测"本体可达性"这类与联动无关的组，先显式把联动关掉**（`cfg.rain_thunder_linkage_enabled=false`）。否则默认 `true` 会让"雷暴天赋在别的树不可见"这条断言失败，而失败原因跟被测目标无关。
 - **`price` 在多树合并里是相加的**，`level` 取最小。合并出来的 price 不能直接当"这个科技要几颗星"用。
 - 科技四的 `thunder_typhoon` icon = 21，和 `thunder_level_1`/`thunder_typhoon` 系列复用同一张，别拿 icon 判唯一性。
+
+## 多线共用天赋：逐线开关 + 分线数值（2026-12-06，all_talents_active v3.21.3）
+
+用户诉求："开一条线其他也生效""同名天赋在其他线效果不同要区分""想叠加的玩家无法体现"。诊断出**三处 special-case 共同造成"全局一份"**，缺一处都改不干净：
+
+1. **开关侧**：某天赋被排除在"重复天赋"之外（如 `RAIN_UPGRADES`），就不会生成 `_genN_enabled`，`is_talent_enabled(name, list_id)` 回退到全局 `cfg[name_enabled]` ⇒ 开一条全开。
+2. **取值侧**：`get_upgrade` 里 `single = RAIN_UPGRADES[name]` → `if single then break end`，只取第一条命中的线，不叠加。
+3. **数值侧**：配置写入函数（如 `power_config.configure`）用全局 `cfg[key]` 覆盖**所有 4 条线**的同名定义 ⇒ 科一/科二原本不同的火球数被抹平。
+
+另加第 4 处：**默认值生成**（`settings_state.defaults`）也排除该天赋 ⇒ 面板上根本没有分代开关键。
+
+改法（四处必须一起改）：
+- 从重复天赋检测、`per_gen_values.generate`、UI 的 `build_duplicate_talents`、默认值生成里**全部移除该天赋的排除**，让它进入分代体系（`_genN_enabled` + `_genN` 数值键）。
+- 数值覆盖函数改为按线取 `cfg[key .. "_gen" .. id]`，**无分代键时回退全局键**（兼容旧存档）。
+- 保留 `single`/break 就是"分线数值独立、仍只生效一份"：遍历时跳过关闭的线，自动取到下一条开启线的数值并应用一次。想要"多开叠加"就去掉 break。
+- 分代开关默认值**继承全局开关**（`cfg[name_enabled] ~= false`）而不是写死 true，否则老玩家升级后行为突变。
+
+⚠️ 别顺手把 `SPECIAL_HANDLED`（如 `mage_slow_curse`/`engineer_efficiency`）也改成逐线：它们在 `patch_templates` 里直接读全局 cfg，改逐线要重写补丁逻辑，风险高，且通常不是用户所指的"同名不同效果"典型。援军/雷暴的全局单例语义也要单独判断，不要一起拆。
+
+离线验证套路（LuaJIT + stub，`lua_getglobal` 不存在，用 `lua_getfield(L,-10002,name)`）：
+- 生成：断言 4 条线都生成了 `_genN` 数值键、默认继承全局值。
+- 取值：给 gen1=3/gen2=7/全局=2，断言 `line1=3|line2=7|line3=2|line4=2`。
+- 开关：关掉 gen1，断言 `is_talent_enabled(name,1)==false` 且 `name,2==true`。

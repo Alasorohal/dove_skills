@@ -20,6 +20,33 @@ agent_created: true
 5. **数值位置经验**：HP/移速/回血/视觉范围/冷却在 prefab 组件顶层；伤害/成长**不在 prefab**（Damage 字段全是 0，来自游戏 Configuration 资产）→ 伤害直接自定，别挖。
 6. 图集三件：`TextAsset <Hero>-hd`（描述）+ `Texture2D <Hero>-hd`（图）+ sd 版。帧名/帧数可从 TextAsset 正则抽。
 
+7. ⭐⭐⭐ **弹丸/命中特效不在单位图集里，在独立的 `Projectiles-hd`**（同 bundle，TextAsset+Texture2D，980×1138 / 414 帧）。
+   单位图集里的 `flame_particle` / `fire_decal` / `smog` 这类是**技能特效**（地面火印、烟雾），**不是飞出去的弹丸**。
+   正确姿势：先看该单位的 tk2d 动画库（`TextAsset army_<unit>_animations`，导出成 plist XML），
+   里面每个 clip 都有 `prefix` / `fromIndex` / `toIndex` / `wrapMode`，弹丸 clip 一眼可辨
+   （如 `mecha_gunslinger_fire_particle`、`mecha_shellstorm_missile`、`mecha_shellstorm_missile_fire`）。
+   解析脚本：`.workbuddy/_im_parse_animxml.py <xml...>`；图集导出：`.workbuddy/_im_dump_projectiles.py`。
+   常见弹丸 clip 命名：`_proj` / `_projy` / `_bullet` / `_missile` / `_fire_particle` / `_hit_enemy`。
+8. ⚠ 单位图集 vs 弹丸图集的**画布尺寸不同**（弹丸画布只有几十~两百像素），
+   Dove 侧锚点要按**该帧自己的 trim 反推**：`anchor = (offset.x + display_w/2)/canvas.w, (offset.y + display_h/2)/canvas.h`，
+   直接抄角色的 0.5/0.5 会让爆炸长在命中点上方。
+9. ⭐⭐⭐ **「长火舌 / 光束」这类表现图集里通常没有 —— 它们由 Unity `ParticleSystem` 现场生成**。
+   判据：反编译的攻击行为脚本里出现 `ParticleSystem.Instance.Spawn(...)`（如
+   `RicochetRangeAttackBehaviourWithReloadAndProjectile.OnProjectileFired`）＝ 这条弹道是运行期粒子，不是帧动画。
+   ⚠ **不要靠帧名和帧数推断内容**：`mecha_gunslinger_fire_particle_group`(1..7) + `_group_end`(8..13)
+   看着像「喷射段 + 收火段」，烘出来逐帧一看其实是**一串小火团**。
+   ⇒ **先在 Dove 图集里回渲染出来看图，再决定怎么用**（`_preview_baked_bullets.py` 那套：
+   读插件自己的 `*.lua` 帧表 → `atlas.crop(f_quad)` → 按 `trim` 贴回 canvas → 拼 sheet）。
+   缺长条素材时的 Dove 侧替代：拿火团沿弹道铺 N 个（等距 + `time_offset` 递增 + scale 两端递增）。
+10. ⭐⭐ **数值不在单位配置里，在 `ArmyGameSettings.cs`（C# 代码内嵌）**，按模板名搜：
+   `mecha_flamewalker` / `mecha_shellstorm` / `mecha_brawler`。
+   齐射类单位会有这些字段，漏一个就不是原版手感：
+   `missiles`（一次几发）、`range.reload`（每轮间隔）、`retargetRange`（换目标重索距离）、
+   `distributionRange`（多发分摊给多远内的不同敌人）、`distributionDisabledByPriorityTarget`、
+   `areaDamage.range`、`airDamageMultiplier`。
+   攻击表现对应的 tk2d clip：多炮管是 `shoot_left` / `shoot_right` 两条，各带
+   `trigger: {0: {eventInfo: fire}}`（第 0 帧开火）⇒ Dove 侧照这个做左右交替。
+
 ## B. 行为脚本反编译（ilspycmd 免 SDK）
 
 1. 本机只有 .NET 运行时无 SDK → 不能 `dotnet tool install`。**nuget 拉 nupkg 解包直接跑**：
@@ -48,7 +75,7 @@ agent_created: true
   `tt.hero.skills.xxx.field = B.skills.xxx.field` 的注入行**不会随源键删除而消失**，
   源键没了它就静默注入 `nil`（**全程不报错**）⇒ 排查时要 **grep 源键名时一并命中注入行**，
   不只是找 `balance.lua` 里的定义。
-- **插件结构**：`KingdomRushDove/mods/local/<plugin>/`，入口 `<plugin>.lua` + `scripts/hero_templates.lua` + `hero_scripts.lua` + `_assets/images/<图集>.lua`。游戏读 `%APPDATA%/LOVE/kingdom_rush_dove/plugins`，改完要同步。⚠ **别用 `diff -rq` 判同步**：本机 Git Bash 对中文路径会漏报（实测只报 1 项、实际 3 项差异）→ 用 `.workbuddy/compare_plugin_sync.py <插件名>`（逐文件 MD5，默认只读报告；`--push <文件…>` 才推），它同时挡住「AppData 侧是用户手工调参、被整目录覆盖」的风险。数值集中放 `scripts/balance.lua`；要做「游戏内可改数值」（`<plugin>_config.lua` + `on_config_change` + 逐键映射验证探针）见技能包 **`kr-dove-plugin-config`**。
+- **插件结构**：`mods/local/<plugin>/`，入口 `<plugin>.lua` + `scripts/hero_templates.lua` + `hero_scripts.lua` + `_assets/images/<图集>.lua`。游戏读 `%APPDATA%/LOVE/kingdom_rush_dove/plugins`，改完要同步。⚠ **别用 `diff -rq` 判同步**：本机 Git Bash 对中文路径会漏报（实测只报 1 项、实际 3 项差异）→ 用 `.workbuddy/compare_plugin_sync.py <插件名>`（逐文件 MD5，默认只读报告；`--push <文件…>` 才推），它同时挡住「AppData 侧是用户手工调参、被整目录覆盖」的风险。数值集中放 `scripts/balance.lua`；要做「游戏内可改数值」（`<plugin>_config.lua` + `on_config_change` + 逐键映射验证探针）见技能包 **`kr-dove-plugin-config`**。
 - **改完别只靠肉眼 + 进游戏试**：用 `lua51.dll` 能在不开游戏的情况下加载真 `entity_db` 对模板/科技/幂等做断言，见技能包 **`kr-dove-offline-lua-harness`**。
 - **想让英雄吃箭塔科技**：只有 `archer_precision`（暴击）是天生就吃的；其余弹丸效果类（破甲/黑曜石/撕裂/附魔/对空/放血）必须把弹丸模板名插进 `upgrades.arrows` 白名单，并处理"同关 patch 两次会叠加"的幂等（做法见 `johnny_deadeye` 的 `scripts/arrow_tech.lua` 与本项目 MEMORY.md）。
   - ⭐ **"插件往白名单加名"和"原版本来就在名单里"是完全同一个机制**（2026-10-01 用户追问核实）：`upgrades.arrows`（`kr1/upgrades.lua:1173`）是一张**静态字面量表**，全库 grep 确认**引擎运行期从不写它** —— 原版英雄（`arrow_hero_alleria` / `bullet_asra` / `knife_catha` …）就是**写死在表里的字符串**。`patch_templates` 用 `pairs(self.arrows)` 遍历，**不区分来源**。⇒ 插件运行期 append 同一张表即可，写法 `arrows[#arrows+1] = name`，或别家 mod 用的 `table.arrayensure(UP.arrows, name)`（`iron_tower` / `weird_archer` / `Demon_Sentinel` / `TrollAxeThrower` 都是这一行）。唯一要自己补的是**幂等**与**悬空名保护**（`patch_templates` 里 `T(n).bullet` 直接索引，名字在册而模板不存在会当场崩）。
@@ -60,6 +87,9 @@ agent_created: true
   - 对照：重制版（KR1）更严 —— `upgrades.decompiled.lua` 的 `patch_templates` 各升级项都是**内联静态名单**，`archer_piercing` 只覆盖 `arrow_1/2/3`、`arrow_ranger`、`shotgun_musketeer*` 等塔弹丸，**一个英雄弹丸都没有**；暴击判定在**塔**的脚本里（不在弹丸脚本）。重制版里唯一把英雄列进名单的是**兵营**科技 `barrack_barbed_armor` 的 `health.spiked_armor`（含 `hero_deadeye`）。
 
 - **director 守卫**（必须）：玩家选中英雄进关时 `director.lua:558` 强制加载 `go_<英雄名>` 图组+同名音效组 → `prevent_missing_resource_errors()`：① `image_db.atlas_uses` 元表 __index 拦截返回 1；② 劫持 `preload_atlas_from_bytecode` 命中名返回 `{}`；③ `sound_db.groups[名]={sounds={}}`。挂 hook:init + hook.E.load，flag 防重装（参照 boss_crocs_hero）。
+
+- ⭐ **找 IM 音效必须全量枚举 AudioClip，别按单位前缀筛**（2026-11-02 skywalker_outpost 实证）：IM 音频全在 `ironmarines_Data/StreamingAssets/Windows/sounds`（UnityPy `env.objects` 过 `type.name=="AudioClip"`，全 bundle 共 **1181** 条）。按 `guardian_/diplomat_` 前缀筛会漏掉**不带单位前缀的功能音**——换兵音 `im_sfx_swaparmy` 就没有 guardian 前缀，前缀筛必然漏。正确姿势：先全量 dump 名单（落 `_dig/all_clip_names.txt`）再关键词搜（swap/transform/switch…）；确认音源用**字节数比对**（钢铁哨队 `sniper_swap.wav` 310316 字节 = `im_sfx_swaparmy.wav`，实锤同源，别被文件名骗了——它不是狙击手专属）。
+
 - **注册链路**：`E.load` 后 `RT("<hero>","hero")` + `AC(tt,"melee","ranged")`；`I:load_atlas(1, ...)`；`A:register_animations`；`map_data.hero_data` 注入 + `hero_names_config` 着色 + `strings.hero_room_special` + i18n load_locale 钩子重注入名字。
 - **局内英雄头像尺寸**（HUD 左下 `HeroPortrait`，`all-desktop/game_gui.lua:2071-2145`）：按钮 **102×101**；原版帧 `hero_portraits_*` = 设计 **144×142** / trim **28,22** / 纹理 87×87（gui_portraits 图集，归 **game_gui** 场景加载 → 显示 102.4×101.0 正好铺满）。自定义头像走 `info.hero_portrait` + `I:add_image(name, img, group, scale)`。
   - ⭐ **`I:add_image` 的 `scale` 参数就是 `ss.ref_scale`，语义是「图集渲染比例」，不是"随便挑个缩放倍数"**：引擎按 `场景.ref_res / TEXTURE_SIZE_ALIAS[贴图组目录名]` 给整组帧打比例（`director:get_texture_scale`，`all/director.lua:159`）。`screen_map`/`slots`/`loading`：ref_res = `fullhd` = 1080、贴图组也 fullhd → **1**；**`game_gui` 的 ref_res = `TEXTURE_SIZE_ALIAS.ipad` = 768**（`all-desktop/game_gui.lua:105`）→ **768/1080 ≈ 0.71111**。
@@ -303,3 +333,60 @@ else                                return false end
 同步 stub `U.find_enemies_in_range`。
 ⚠ `E.Load` 前必须先 `require('i18n').load_locale('zh-Hans')`，
 否则崩 `all/i18n.lua:41 attempt to index local 'l' (a nil value)`。
+
+---
+
+## E. 基础单位（小队兵）移植实战：Iron Marines「突击队员」→ Dove 兵营塔（2026-11-01）
+
+> 成果：`mods/local/assault_marine/`（3 人远程兵营塔 + 欢呼/战术装备两技能 + 双套外观）。
+> 证据：`.dsh/probes/iron_marines/`（素材/数值）、`.dsh/probes/assault_marine/`（图集烘焙/探针）、`.dsh/plans/assault_marine_design.md`（接口契约）。
+
+### E.1 单位形态：IM「小队」= 3 个独立实体，不是 1 个实体
+
+- IM 端 `SquadBehaviour.maxUnits=3`，每个成员各自 `HealthBehaviour`/`RangeAttackBehaviour`/`ArmorBehaviour`/`removeOnDeath=1`。
+- Dove 侧唯一 1:1 表达 = **兵营 3 个独立士兵**（`barrack.max_soldiers=3` + `soldier_type`）。
+- **不要**用 `modifier` 实体当队员：缺 `modifier.target_id` 会被静默丢弃；`resets_same` 默认 true ⇒ 同类 mod 不叠加。
+
+### E.2 素材（ArmyUnitsAndTowers 图集）
+
+- 士兵 460 人形帧在 `ArmyUnitsAndTowers-hd`（4085×2734）；**183 帧旋转存储，必须逆时针 ROTATE_90 转正**（hd/sd 双烘包 225:0 交叉标定）。
+- 画布统一 **330×280**，锚点=画布中心，**脚底在画布自顶 y=146** ⇒ Dove `anchor=v(0.5, 134/280)`，否则角色浮起 134px。
+- 塔壳不在该图集：`army_deploy_platform_*` 在 **`BuildingAndMainBase-hd`**（主壳画布 256×664、循环光柱 160×332，两套画布 pivot 都是各自画布中心 ⇒ 必须共用同一 offset）。
+- Dove 帧表硬约束：`size = f_quad + trim` 且 `trim[1]/[2] = ox/oy`；按 IM 原生像素烘，引擎按场景自动 ×0.7111。
+
+### E.3 ⭐⭐ 引擎硬编码动画名 —— 换皮后「拦截时闪回基础皮」的真凶
+
+- `all/script_utils.lua:2691` 近战结束硬编码 `U.animation_start_default(this,"idle",...)`
+- `all/script_utils.lua:2779` 走向肉搏位 `melee.arrived_slot_animation or "idle"`
+- ⇒ 这两条路径**不经过 angles/name**，换皮后一拦截就变基础皮（本插件实测 248 次/局）。
+- 修法（插件侧，不碰本体）：包 `U.animation_start` / `U.animation_start_default`，对「本插件已换皮实体」把基础名映射成 `名字.."_upgraded"`（目标键必须在 `animation_db` 真注册；已带 `_upgraded` 不二次拼接；模块加载即安装、unload 还原、幂等）。修后同关 A/B：**248 → 0**。
+
+### E.4 只影响「普攻」的伤害加成：别写 `unit.damage_factor`
+
+- `insert_unit_damage_factor_mul_buff` 改的是 `unit.damage_factor`，近战/手雷/技能会**一起**吃到。
+- 只想加普攻：把倍率挂到实体字段（如 `target._assault_hoorah_mult`），在**普攻弹丸脚本** `bullet_*_update` 里结算前 `damage_min/max *= mult`；近战与手雷路径不经过它，天然不受影响。remove 时还原旧值。
+
+### E.5 塔壳 / 光柱 / 选择环
+
+- 光柱 sprite 的 **z 必须高于平台本体**（平台 `Z_OBJECTS`，光柱 `Z_OBJECTS_COVERS`），否则被盘面盖住，只剩一圈光晕贴盘沿（用户第一反应就是「图层不对」）。
+- 平台定位用「**内容中心对齐塔位**」而不是「内容底边贴塔位」：`offset.y = (内容底距中心 - 内容高/2) * S`；底边贴 pos 会让整个盘面浮在塔位上方约 30px。
+- 选择环位置 = `unit.marker_offset`（默认 `v(0,0)`）；写成 `v(0,44)` 环会飘在头顶。
+
+### E.6 群体 buff（欢呼式）：`timed_actions` + aura
+
+- `timed_actions` 的 CD **引擎不乘 `cooldown_factor`**（driver 里自己补）；`timed_attacks` 引擎已乘，别重复乘。
+- `timed_actions` 原生支持 `action.aura`：引擎会写 `aura.source_id/level` 并 `pos=vclone(this.pos)`；aura 脚本里按半径给友军挂 mod，然后自删。
+- 作用域过滤用 `soldier.tower_id`：`store.soldiers` 里**包含英雄**（hero 派生自 soldier），但 `hero.soldier.tower_id == nil` ⇒ 按塔 id 过滤天然排除英雄与其他塔。
+- mod 跟随位置用 `mod_track_target_fx`（`this.pos` 与目标 `pos` 同一张表，移动自动跟随）；光圈/光环美术用 IM 的 `army_units_marine_upgrade_buff`（16 帧 loop）。
+
+### E.7 原版升级图标（UI）
+
+- 升级树图标在 `mapui.hd` 中是**独立 Unity Sprite**（`upgrades_icons_0001..0047`）；映射来源：`ingameassets` 的 `UpgradesConfigurationData` MonoBehaviour 里每个升级的 `icon` PPtr（`m_FileID=4` ⇒ mapui.hd，按 `m_PathID` 反查 Sprite）。
+- 例：欢呼=`upgrades_icons_0004`（拳头）、战术装备=`upgrades_icons_0003`（护甲）。
+- 插件 UI 图集要按**场景缩放**算 `ref_scale`：game 场景 0.7111、screen_map 场景 1.0（同帧换场景显示差 1.406 倍）；百科缩略图会被引擎**非等比拉伸**填内框，最好单独烘一张方形底板帧。
+
+### E.8 交付
+
+- 四件套必须**同版本**：入口 `<plugin>.lua` / `<plugin>_config.lua` / `<plugin>_templates.lua` / `<plugin>_scripts.lua`。**旧入口 + 新配置**会对已删键做 nil 算术 → init 崩 → 插件管理器**自动禁用**（实机踩过）。
+- dev 与 `%APPDATA%/LOVE/kingdom_rush_dove/plugins/<plugin>/` 双端逐字节同步后再进游戏。
+

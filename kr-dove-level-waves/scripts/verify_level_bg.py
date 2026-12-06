@@ -4,7 +4,7 @@
 
   1. director:load_plugin_texture_groups (all/director.lua:619)
        path = "plugins/" .. <_data.lua 里 plugin_required_textures[键].path>
-       → path 是相对「plugins 根」的路径（工作区里 plugins 根 = KingdomRushDove/mods/local）
+       → path 是相对「plugins 根」的路径（工作区里 plugins 根 = mods/local）
   2. image_db:preload_atlas (lib/klove/image_db.lua:451)
        group_file = <plugins 根>/<path>/<键>.lua
        → 键必须正好等于图集描述文件名（去后缀），否则报 not a valid file
@@ -35,7 +35,21 @@ def _find_project():
         if os.path.isdir(os.path.join(p, "KingdomRushDove")):
             return p
         p = os.path.dirname(p)
-    return os.environ.get("KR_DOVE_PROJECT", "")
+    v = os.environ.get("KR_DOVE_PROJECT", "")
+    if v and os.path.isdir(os.path.join(v, "KingdomRushDove")):
+        return v
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as _k:
+            v = winreg.QueryValueEx(_k, "KR_DOVE_PROJECT")[0]
+        if os.path.isdir(os.path.join(v, "KingdomRushDove")):
+            return v
+    except Exception:
+        pass
+    v = os.getcwd()
+    if os.path.isdir(os.path.join(v, "KingdomRushDove")):
+        return v
+    return ""
 
 
 PROJECT = _find_project()
@@ -45,7 +59,7 @@ WS = os.path.dirname(PROJECT)
 KR6_ROOT = os.environ.get("KR6_SRC", os.path.join(WS, "Kingdom Rush Genesis"))
 MAGICK = os.environ.get("MAGICK", r"D:\app\ImageMagick-7.1.2-Q16-HDRI\magick.exe")
 ROOT = PROJECT
-WS_PLUGINS_ROOT = os.path.join(ROOT, "KingdomRushDove", "mods", "local")
+WS_PLUGINS_ROOT = os.path.join(ROOT, "mods", "local")
 AD_PLUGINS_ROOT = os.path.join(
     os.environ.get("APPDATA", ""), "LOVE", "kingdom_rush_dove", "plugins"
 )
@@ -458,7 +472,7 @@ def main():
     entries = sys.argv[1:] or ["SHEN_LIN_KONG_DI"]
     rep = Report()
     for entry in entries:
-        check_root(rep, WS_PLUGINS_ROOT, "工作区开发副本 KingdomRushDove/mods/local", entry)
+        check_root(rep, WS_PLUGINS_ROOT, "工作区开发副本 mods/local", entry)
         check_root(rep, AD_PLUGINS_ROOT, "AppData plugins（游戏实际读这里）", entry)
         rep.head("")
     print("共 %d 项检查，%d 项失败" % (rep.checks, rep.fails))

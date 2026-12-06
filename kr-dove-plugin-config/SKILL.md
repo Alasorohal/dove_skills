@@ -19,6 +19,7 @@ plugins/<entry>/<entry>.lua             ← 入口
 plugins/<entry>/<entry>_config.lua      ← 玩家可调配置（就是这个文件）
 ```
 
+- ⭐ **`config.lua` 里三个"发布用"可选字段**（2026-10-31 对照官方 Wiki + 本体核实；2026-12-06 补第三个）：`min_version`（点分版本串，与本机 `version.lua` 的 `id` 逐段比；本体严格低于它 ⇒ 管理器**拒绝下载/更新**并弹窗，2.1.2.0 = `version_lt` `:322` / `min_version_blocked` `:342`，旧 2.1.1.4 是 `:112-142`）、`branch`（`"master"` 正式 / `"dev"` 预览渠道，服务端两套命名空间互不覆盖，dev 条目下载量恒 0、评论/点赞/封面沿用同名 master 条目）、**`release_version`（2.1.1.9+，仅 `branch="dev"` 生效：本体正式版 ≥ 它时自动晋升 master，包内 `branch` 改写、本字段擦除）**。⚠ `branch` 还在管理器**配置合并的 preserve 键表**里（2.1.2.0 = `plugin_manager_view.lua:419`，与 `__default_config`/`key_label_map`/`key_order_list`/**`__config_ui`** 并列）⇒ 别在 `<entry>_config.lua` 里手写它。
 - **`has_plugin_config` = `<entry>_config.lua` 是否存在**（`plugin_paths.has_plugin_config`，就是 `FS.getInfo`）。文件不存在 → 插件行没有「配置」按钮。
 - 配置按钮：`dove_modules/gui/plugin_manager_components.lua:300-356`，路径 `plugin_paths.plugin_config_path(entry)`。
 - **改完点「配置」里的保存只是"记忆待应用"，点插件管理器的「应用」才落盘**（延迟写盘，`plugin_manager_components.lua:330-345` + `plugin_manager_view.lua:3519-3531`）。
@@ -69,6 +70,59 @@ plugins/<entry>/<entry>_config.lua      ← 玩家可调配置（就是这个文
    B.xxx.enabled = bool("xxx_enabled", B.xxx.enabled)
    ```
    ⚠ 只认 `type(v)=="boolean"`：写成 `if v then` 会让字符串 `"false"` 变真。
+
+## B2. 声明式配置界面 `__config_ui`（**2.1.2.0 新增**，此前版本无）
+
+引擎在 2.1.2.0 把"配置面板长什么样"也做成了插件可声明的元数据（`bb4104f0`「加强配置界面的能力，提供更多可编辑选项和 i18n 支持」）。**放哪：`<entry>_config.lua` 里的 `__config_ui`**（不是 `config.lua`）。
+
+### 链路（行号基准 2.1.2.0）
+
+| 位置 | 作用 |
+|---|---|
+| `plugin_manager_view.lua:419` | `preserved_keys` = `{__default_config, key_label_map, key_order_list, __config_ui, branch}` ⇒ 合并远程配置时**本地同名整块保留** |
+| `plugin_manager_view.lua:467` | `result.__config_ui = table.deepclone(remote_cfg.__config_ui)` ⇒ 远端发布带下来的描述会被采用 |
+| `plugin_manager_components.lua:803-804` | 面板构造时 `config_view:set_config_ui(config.__config_ui)` |
+| `editable_panel_view.lua:1033` | `set_config_ui(metadata)` → `self.data_group.config_ui = metadata` |
+| `editable_panel_view.lua:550-640` | `_collect_sections()` 解析 schema；`:824`/`:859-901` 渲染 `choices` 成按钮条（`ChoiceStrip`），选中直接写 `self.data[key]` 并 `_notify_change` |
+
+### schema
+
+```lua
+__config_ui = {
+    fields = {
+        damage_mult = {
+            label = "UI_DAMAGE_MULT",          -- 可写 i18n 键（localized_text 包一层）
+            description = "UI_DAMAGE_MULT_DESC", -- 选填，渲染在标签下
+            choices = {                        -- 选填：渲染成按钮条，值写回 data
+                {value = 0.5, label = "x0.5"},
+                {value = 1.0, label = "x1.0"},
+                {value = 2.0, label = "x2.0"},
+            },
+        },
+        enable_fx = {label = "UI_ENABLE_FX"},   -- 无 choices ⇒ boolean/数字/字符串输入框
+    },
+    order = {{group = "basic"}, {group = "advanced"}},   -- 组顺序；没列出的组按 id 字母序追加在后
+    groups = {
+        basic    = {{title = "UI_GROUP_BASIC",    keys = {"damage_mult", "enable_fx"}}},
+        advanced = {{title = "UI_GROUP_ADVANCED", keys = {"cooldown", "radius"}}},
+    },
+}
+```
+
+### 语义要点（读 `_collect_sections` 得来）
+
+- 组的 `keys` 顺序 = 渲染顺序；`append(group.keys, …, true)` ⇒ **显式列出但 `data[key] == nil` 的键不渲染**（想显示必须先有值/默认值）。
+- 标签优先级：`fields[key].label` > `key_label_map[key]` > 键名。⇒ **`key_label_map` 仍是必需项**，`__config_ui` 是它的增强层，不是替代。
+- `label` / `description` / `title` 都过 `localized_text()` ⇒ 直接写 i18n 键即可，**不要预先翻译成中文塞进去**。
+- `choices[].value` 支持 number / string；`choices` 只对 number/string 生效（boolean 仍走开关）。
+- `__config_ui` **不参与"用户改没改"的判定**（那是 `__default_config` 的活），但它自己的"玩家本地版本"会被整体保留（`preserved_keys`）。
+
+### 什么时候别用
+
+- 只有两三行扁平开关 → 保持 `key_label_map` + `key_order_list` 就够，别为改 UI 引入 schema。
+- 想让某个键"永远隐藏" → 从 `key_label_map` 和 `__config_ui.fields/groups` 里同时去掉；只去掉一处会被兜底显示。
+
+---
 
 ## C. 改造范式：默认值 + 配置覆盖（原地刷新，不换表）
 
@@ -161,6 +215,111 @@ end
 ```
 
 - 生命周期三接口是 `reload` / `unload` / `on_config_change`（`plugin/plugin_main.lua:127-135`），`init` 必需，其余可选；缺哪个就对该操作回退"保存并重启"。
+- ⭐⭐⭐ **只改数值还不够：文案烘焙在 i18n / 菜单表里，也得在 `on_config_change` 里重建**
+  （2026-10-26 `Saurian_Deathcoil` 实测：面板改 `charged_chain_chance` 后技能描述仍是旧百分比，
+  因为描述只在 `hook.E.load` 里生成，而「应用」走的是 `on_config_change` 不是 `E.load`）。
+  - 判据：描述构造是 `build_descriptions(v)` → 写进 `i18n.msgs[locale][KEY]` → `register_tower_menus()` 烘焙进菜单
+    ⇒ 改数值只需重跑这一条链。把它收进 `apply_config(v)` 末尾，`init` 与 `on_config_change` 共用一处即可。
+  - ⚠ 别在 `on_config_change` 里直接吃 `new_config` 的表就完事：如果 `load_config()` 里还有**派生写入**
+    （如 `aim_mark.mark_duration = aim_windup + 1`、`_last_values = v`），复制一份会漏 ⇒ 写
+    `apply_config(load_config())`，走与 `E.load` 完全相同的路径。
+  - ⚠ 也别在 `on_config_change` 里 `require` 模板/脚本模块：那会打乱「每关 `E.load` 重建」的契约。
+  - **探针**：断言 `type(plugin.on_config_change) == "function"` + 函数体含 `apply_config(load_config())`。
+    反证：把接口改名成 `on_config_changed`（模拟"忘了实现约定接口"）⇒ 必须 FAIL。
+
+### D1.5 ⭐⭐⭐⭐ 「点应用不重启了，但必须手动重启才生效」= 第二层缓存（2026-10-26 实测踩中）
+
+只实现 `on_config_change` + `apply_config(load_config())` **不等于**热生效。用户实测：点「应用」不再重启，但战斗仍跑旧值。
+根因是 `apply_config` 只改得到**模板字段**，改不到下面两处：
+
+| 缓存层 | 谁能改 | 症状 |
+|---|---|---|
+| ① 模板字段（价格 / 攻速 / 血量） | `E:get_template(x).xxx = v` | 改得动，面板显示也对了 |
+| ② `_scripts` 模块**顶层**的东西（`local cfg = require(...)`、`M.CHAIN_DELAY`、`local TUNE = {...}`） | **只有重新执行文件** | 价格变了，但战斗逻辑仍按旧常量跑 |
+| ③ 模板上抓的**函数引用**（`tt.main_script.update = S.update`） | 重建模块后还得重新指一遍 | 模块重建了，场上单位仍跑旧闭包 |
+
+**修法三步，缺一不可**：
+
+```lua
+function hook:on_config_change(new_config)
+	merge_into_cfg(new_config)   -- ① 就地覆盖共享 CFG（不是 local v = new_config）
+	refresh_scripts()            -- ② 清 package.loaded[SCRIPTS_KEY] 再 require + 重指模板函数引用
+	apply_config(load_config())  -- ③ 写模板字段 + 重建文案与菜单
+end
+```
+
+`refresh_scripts` 三条硬约束：
+- **不重建 `_templates`**：它在模块顶层跑 `E:register_t`，重建 = 新建模板对象，场上已建的实体仍指旧模板，还打乱「每关 `E.load` 重建」的契约。
+- **必须已加载才重建**：主菜单/未进关时 scripts 没 require 过，凭空 require 会在无 store 环境里跑顶层代码。守卫 `if not package.loaded[SCRIPTS_KEY] then return end`。
+- **必须重指模板函数引用**：重建后按「模板名 → 字段 → 导出名」逐项 `ms[field] = fresh[export]`（`S.bolt_update` 这种字段名是 `update`，别想当然按同名映射）。
+
+**`E.load` 里的顺序坑（更隐蔽）**：若 `hook.E.load` 写成
+`require(scripts) → require(templates) → apply_config(load_config())`，
+则 scripts 顶层 `local cfg` 拿到的是**字面量配置**，之后每次 `load_config()` 都产生新表，它那份永久过期。
+⇒ 必须 **先 `load_config()` 再 require scripts**。另一条路是把配置表做成**恒定的单例**（`CFG = {}` + 每次 `for k,v in pairs(fresh) do CFG[k]=v end` + `package.loaded[CFG_KEY]=CFG`），这样表身份不变，谁抓都不过期。
+
+**探针（必须能反证）**：
+- 有效断言不是「`chain_chance` 变了」—— CFG 是共享表，**不重建也会变**，恒真。
+- 要测「只有重建才过」的：`scripts2.MARK_TUNE ~= scripts_old.MARK_TUNE`（模块级常量换了新对象）、
+  `tower.main_script.update == scripts2.update`（引用已重指）、
+  新模块按新 `cfg.reap_cooldown` 放行 / 旧间隔拦下（行为差异）。
+- **反证必做**：把 `refresh_scripts()` 那行删掉 ⇒ 上述断言必须 FAIL；删完还 PASS 就是假绿。
+
+### D1.6 ⭐⭐⭐⭐⭐ 改任何数值都「无效」/ 换关就还原 = `entities_backup`（2026-10-26 实测）
+
+**症状**：面板改攻击力（或任何数值），点「应用」当场看着对，**进下一关又变回旧值**；
+更狠的表现是**模板整个消失**（塔打不出子弹、兵营召唤不出兵），日志里只有 nil 索引。
+
+**根因**（`all/entity_db.lua`）：
+```lua
+function entity_db:Load()
+	if not self.entities_backup then
+		self:load()                                  -- 触发插件的 hook.E.load
+		self.entities_backup = quickcopy(self.entities)   -- 备份只在这一次建立
+	else
+		table.clear(self.entities)                   -- ⚠ 全清
+		for k, v in pairs(self.entities_backup) do
+			self.entities[k] = quickcopy(v)          -- 只恢复备份里有的
+		end
+	end
+end
+```
+`E:Load()` 在**每次进关 / 打开百科**都会调（`all-desktop/screen_map.lua:4941`）。而 `entities_backup` 只在
+① 首次 `load`、② `register_t_hot`+`precompile_hot` 时写入。插件模板是**首次 load 之后**才 `register_t` 的
+⇒ 备份里**没有它**，第二次 `E:Load()` 一 `table.clear` 就**永久丢失**。
+
+**修法**：每次「模板注册 + 配置写入」之后，把本插件模板的最终值同步回备份：
+
+```lua
+local OWN_TEMPLATES = { "my_tower", "my_bolt", "my_mod", ... }  -- 与 _templates.lua 的 RT/register_t 逐字一致
+
+local function sync_template_backup()
+	if type(E.entities_backup) ~= "table" then return end
+	for _, name in ipairs(OWN_TEMPLATES) do
+		local t = E.entities[name]
+		if t then
+			E.entities_backup[name] = table.deepclone(t)   -- quickcopy 是 entity_db 的 local，用 table.deepclone
+		end
+	end
+end
+```
+调用点**两处，缺一不可**：
+- `hook.E.load` 里、`apply_config(v)` **之后**（保证每关备份都是带面板值的最终版）；
+- `on_config_change` 里、`apply_config(...)` **之后**（保证热改的值立刻进备份）。
+
+**探针（这份是唯一能抓住它的）**：
+```lua
+-- 首次进关 → 热改 → 再 E:Load() → 断言模板仍在、值仍是新值
+local e1 = E.entities[NAME].xxx ; assert(E.entities_backup[NAME] ~= nil)   -- ⭐ 备份必须有
+plugin:on_config_change({...})
+assert(E.entities_backup[NAME].xxx == NEW)
+E:Load()
+assert(E.entities[NAME] ~= nil and E.entities[NAME].xxx == NEW)             -- ⭐⭐ 换关后不变
+```
+**反证**：把 `sync_template_backup()` 注释掉 ⇒ 备份变 nil，再 `E:Load()` 后 `entities[NAME] == nil`。
+⚠ 只断言「点应用后模板变了」是**抓不到**的——那一刻确实变了，坏在下次 `E:Load()`。
+
+- ⚠ 管理器 `save()` 重写 `_config.lua` 时**会把注释全部剥掉**（6044B → 3126B）⇒ 拿体积 / mtime 判「玩家改过值」是假阳性，必须逐键比值（`aim_mult_2` 的 `2.0` → `2` 也只是写法差异）。
 - **数值烤进模板 → 改动只在下一张图生效**（实体是 `E:create_entity` 时对模板深拷贝）。因为管理器只在主菜单可达，所以"只重读数值、不重建模板"是可接受的；懒得重建就别硬重建（在菜单里 `E.entities` 可能还没建好，硬重建会报错）。
 - 任何"读一次缓存成数字"的地方都要改成**缓存表、读值时取字段**（`bal.xp.gain_factor` 而不是 `local f = bal.xp.gain_factor`），否则热改不生效。
 
@@ -429,6 +588,16 @@ python -m pip install lupa --index-url https://pypi.org/simple
 
 ⚠ 用户口径：**"写死在 templates 里"≠ 放 ②**。② 走 `B` 表、③ 不走 —— 用户点名"移动到 templates 里写死"时按 ③ 处理（把 `B.xxx` 换成字面量、`balance.DEFAULTS` 里删掉定义），别只做 ②。
 
+⭐⭐ **"③档 但被两个文件消费"的正确姿势：模块级常量表，别各写一份字面量**
+`Saurian_Deathcoil` 的准星观感（`scale=1.0 / offset_y=20 / adapt_size / scale_small|medium|large`）
+被 **scripts**（每帧按体型现算）和 **templates**（出生默认缩放）同时读 ⇒ 抄两遍数必然分叉。
+做法：常量收进 scripts 的 `M.MARK_TUNE = {...}` 一张表，templates 里 `require` 同一个模块取
+`S.MARK_TUNE.scale`，entry 里那份「再写一遍模板缩放」直接删掉（模板自己就是同源，写了也多余）。
+- 这个文件**不能**建在 config 里 —— 用户要的是"面板看不到"，不是"挪到别处仍走配置"；
+- 探针两侧都要卡：①`cfg.xxx == nil` 且 `cfg.key_label_map.xxx == nil`（值 + 标签都撤）；
+  ②源码 `src:find('cfg%.aim_mark') == nil`（真读改成了常量表）；③常量表存在且语义断言（如三档递增）。
+- 单测里改常量（例如临时 `MT.adapt_size = false` 验"关掉适配"）必须**存旧值再还原**，否则污染同支探针后续断言。
+
 ### 清理清单（每删一个键，四处都要动，漏一处就出问题）
 
 1. **值表** 删该行（`^\t<key>\s*=[^\n]*\n`）。
@@ -520,6 +689,21 @@ python -m pip install lupa --index-url https://pypi.org/simple
 - 漏 `key_order_list` ⇒ 面板顺序错 / 该项不显示；
 - 漏 `key_label_map` ⇒ **面板里根本看不到这一项**（面板只渲染 `key_label_map` 有键的），
   玩家"这个配置怎么没了"，而代码/探针全绿。
+
+⭐ **两种插件形态，规矩不一样**（2026-10-24 `Saurian_Deathcoil` 加 `stun_share_ratio` 时核实）：
+`EditableGroup:_collect_sorted_keys`（`dove_modules/gui/editable_panel_view.lua:391-413`）的分支是
+**「有 `key_order_list` 就照它排，没有就遍历数据表按标签字典序自动排」** ⇒
+· 用了 `key_order_list` 的插件（kr6_powers 那类）：新键必须手加进列表，否则静默不显示；
+· **没用 `key_order_list` 的插件**（`Saurian_Deathcoil`）：只要补「值 + `key_label_map` 标签」两项就会自动出现，
+  位置由标签首字决定 —— 想让它排在特定位置就去调标签文案，别指望加值就换位置。
+另外框架会用 `merge_missing_or_mismatch_fields`（`plugin_manager_view.lua:171-180`）把存档里**缺的新键**补进
+`__default_config` ⇒ 老存档的玩家也能看到新键，不必让玩家重装。
+
+⭐⭐⭐ **新增"参与算术"的字段要防旧配置缺键崩游戏**（2026-10-25 `Redcap_Dwelling` 加 `soldier_armor` 时核实）：
+`health.armor` 是直接进 `protection = health.armor - d.reduce_armor`（`all/utils.lua:1972`）的，
+缺键时 `nil - number` **当场崩**，而 dev 侧改完不推 AppData 就正好是"配置缺键"。
+⇒ 模板写 `cfg.xxx or 0`（安全中性值），`apply()` 里用 `if v.xxx ~= nil then` 判断、**绝不拿 nil 覆盖模板值**（否则模板的兜底值被抹）。
+探针只需覆盖"模板建成后值正确"；缺键分支靠代码结构保证，不必造旧配置去跑。
 
 ⭐ **实测（2026-10-01 ember 业火回血）**：已加好的 `skill_hellfire_heal_ratio` label 行
 在收尾时**静默消失**（文件被游戏/linter 反复回写，`Edit` 多次报 "modified since read"）
@@ -618,3 +802,30 @@ def in_defaults(path):
   ```
   **踩过的真坑**：定值必须**按语义名对号入座**，而不是按"你想到的顺序"写。johnny_deadeye 最终定值 = `stats = { 3, 7, 8, 6 }`（生命3 / 伤害7 / 射程8 / 速度6），对应模板 `fixed_stat_health=3 / attack=7 / range=8 / speed=6` —— 数组第 1 格是**生命**，所以 `attack` 的值 7 落在第 2 格。曾经把 `fs.attack` 放在第 1 格（生命位）→ 殿堂里生命/伤害两行数值互换（用户报"攻击和生命反了"）。**这个顺序不报错、且 Dove 的殿堂里没有任何行标签/图标**（`HeroStatDots` 只会画 8 个点，`heroroom_bg` 里也没有图标），肉眼看不出顺序 → **只能靠 §C2 这种把「模板 fixed_stat_* 字面量」与「hero_data.stats 数组」交叉比对的断言守住**（改成按语义名展开：`[health, attack, range, speed]`）。另注：`hero.fixed_stat_*` 在 Dove 引擎里**无人消费**（真正决定显示的是 `hero_data.stats`），别以为改了模板字段就生效。
 
+
+## ⭐⭐ 改一个配置项 = 六处联动（漏一处就分叉）
+
+1. 模板字面量（初始值）
+2. `balance` 的 `DEFAULTS`
+3. `balance.apply()` 里的写入
+4. `config` 三件（`config.lua` / `<entry>_config.lua` / 面板定义）
+5. 校验探针里的期望值
+6. README
+
+⚠ **面板默认值来自 `balance` 字面量、运行时来自 `config.lua`** ⇒ 两处会分叉：面板显示的和实际生效的可能不是一个数。
+
+### 面板两套存储
+
+| 面板形态 | 存档位置 |
+|---|---|
+| 管理器自带页 | AppData `<entry>_config.lua` |
+| 自建页 | `game_params`（共享存档） |
+
+- ⚠ `BTN_*` 前缀的键**不在** `FLAT_PATHS` 里 ⇒ 存不进去/读不回来。
+- 「应用」按钮必须接 `on_config_change(new_config)`，否则改完不热生效。
+- `game_params` 是跨插件共享存档，**不能**拿它当「dev 侧干净」的证据。
+
+### 删机制要五处一起摘
+
+`HOOK`/`UNHOOK` 成对 + 私有表 + 实体标记字段 + config 键与面板 label + 探针里的 upvalue 引用。
+漏任何一处：轻则残留钩子每关叠层，重则面板上还留着一个改了没用的滑条。

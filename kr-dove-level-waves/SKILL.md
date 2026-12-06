@@ -394,7 +394,7 @@ python <skill>/scripts/set_path_node_width.py <..._paths.lua> <新宽度> [--app
 
 ## 六、改动后的固定流程
 
-1. 改工作区副本 `KingdomRushDove/mods/local/<plugin>`；
+1. 改工作区副本 `mods/local/<plugin>`；
 2. 语法校验：`python .workbuddy/lua_syntax_check.py <改动文件...>`（ctypes 直连游戏自带 `lua51.dll`，需先 `os.add_dll_directory(工作区根目录)`，因为依赖同目录 `msvcr120.dll`）；
 2.5 若改了关卡脚本（`data/levels/<plugin>.lua`）的逻辑，再跑一次功能级自测（如 `.workbuddy/test_late_wave_buff.py`）：语法通过 ≠ 逻辑生效，数值钩子有取整/幂等/时序三个易错点；
 3. **同步到** `%APPDATA%\LOVE\kingdom_rush_dove\plugins\<plugin>`（游戏只读 AppData）；
@@ -454,7 +454,7 @@ plugin_required_textures = {
 ### 为什么这些字段是这些值
 
 - **`path` 是相对 `plugins/` 根**，不是相对插件目录：`director:load_plugin_texture_groups`（`all/director.lua:619`）
-  自己拼 `"plugins/" .. texture_group_info.path`。工作区里 `plugins` 根 = `KingdomRushDove/mods/local`。
+  自己拼 `"plugins/" .. texture_group_info.path`。工作区里 `plugins` 根 = `mods/local`。
 - **注册 key（图集名）必须正好等于描述文件名（去 `.lua`）**：`image_db:preload_atlas`（`lib/klove/image_db.lua:464`）
   拼的是 `path .. "/" .. name .. ".lua"`。key 写错 = 找不到描述文件。
 - **`use_bytecode = false`**：走 `I:load_atlas` 读 `.lua` 描述；`true` 会去找预编译字节码（自建图集没有）。

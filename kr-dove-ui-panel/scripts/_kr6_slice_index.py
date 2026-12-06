@@ -19,7 +19,21 @@ def _find_project():
         if os.path.isdir(os.path.join(p, "KingdomRushDove")):
             return p
         p = os.path.dirname(p)
-    return os.environ.get("KR_DOVE_PROJECT", "")
+    v = os.environ.get("KR_DOVE_PROJECT", "")
+    if v and os.path.isdir(os.path.join(v, "KingdomRushDove")):
+        return v
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as _k:
+            v = winreg.QueryValueEx(_k, "KR_DOVE_PROJECT")[0]
+        if os.path.isdir(os.path.join(v, "KingdomRushDove")):
+            return v
+    except Exception:
+        pass
+    v = os.getcwd()
+    if os.path.isdir(os.path.join(v, "KingdomRushDove")):
+        return v
+    return ""
 
 
 PROJECT = _find_project()

@@ -413,6 +413,10 @@ end
 | `log` **不是全局** | 各文件自己 `require`；插件没有 log 实例时别写 `log.error`（会崩） |
 | LuaJIT 2.1 = Lua 5.1 | **`table.pack` / `table.unpack` 都不存在** |
 | 换帧前先 `frame_exists` | `KImageView:new(不存在的帧)` **不返回 nil**，而是在 set_image 抛错 ⇒ 随后 `kui.lua:529 attempt to index local 'ss'` |
+| ⭐⭐ **技能/塔描述用 `string.format` 时，占位符数必须等于参数数** | 少参数 ⇒ 运行期 `bad argument #k to 'format' (no value)` 直接崩；多参数 ⇒ Lua **静默忽略**多余实参，文案少打一个数字而你毫无察觉。改文案（尤其精简/重排）后必跑校验：`python <工程>/.workbuddy/check_i18n_fmt.py <插件目录> --render`，它同时打印模板字数与渲染后的真实文案（`--render` 生成 `_tmp_i18n_render.lua`，用 `run_lua.py` 跑一下就能看到玩家将看到的原文）。⚠ 同一等级的描述串文本常完全相同（参数在行尾不同）⇒ 用 `replace_all` 一次改两级，别只改一个 |
+| ⭐⭐ **多层块（描边 + 内底）一律做成子视图** | 别用"父视图自己画底色 + 子视图画内层"：父自绘与子视图的绘制**先后没有保证**，靠 `add_child` 顺序才稳（先 add 先绘）。做法：`border`(size 全) → `inner`(size-4 @ (2,2)) → `icon`，依次 add ⇒ 描边自然露出 2px；切状态只改各自的 `colors.background`，不动 `size`/`shape`。2026-10-26 于 kr6_powers 槽位实测 |
+| ⭐⭐ **抄本体 kui 模板的坐标必须「父 + 子」叠加** | `kr1-desktop/data/kui_templates/*.lua` 里节点 `pos` 是**相对父节点**的。`spell_portrait_area` 写 `(227,152)`，面板绝对坐标 = 父 `spell_portraits(358,-40)` + 它 = **(585,112)**；`spell_name_label(230,335)` ⇒ (588,295)。只抄子节点会整体偏一个父坐标（预览图"框在右边、内容在中间"就是这个错） |
+| ⭐⭐⭐ **局外自建面板必须自己乘 1.35，否则比本体小一圈** | 本体在 `screen_map.lua:1129-1134` 对每个整页视图都做 `s = min(1.35, sw*0.94/back_w, sh*0.94/back_h)`（`back` = 920×752）后 `view.scale = v(s,s)`。自己摆一块 920×752 的底板却不设 scale，就只有本体的 **74%**（920 vs 1242），玩家一眼看出"页面小"。⚠ `sw/sh` 是**逻辑**分辨率：`SU.clamp_window_aspect` 返回 `sh = screen_map.ref_h = 1080`、`sw = 1080*w/h` —— **别拿 game_gui 的 `GUI_REF_H = 768` 算局外**（那是局内 HUD 基准）⇒ `1080*0.94/752 = 1.3497`，实际恒取上限 1.35。只需给最外层 `bg` 一层 `scale`，内部坐标全按 920×752 写，子视图/命中区/字号一起放大 |
 
 ### ⭐ 素材形状要先看，别按名字猜
 
@@ -603,6 +607,69 @@ Kingdom Rush Genesis/Kingdom Rush Genesis/_assets/kr6-desktop/images/fullhd_bc3/
 键名带尾空格 ⇒ 全部 MISS。用 `([a-zA-Z0-9_]+)\s*=\s*\{`。
 
 ⚠ **新图集文件必须连 PNG + lua 一起推到 AppData**（漏推 ⇒ Image not found 连锁）。
+
+### 单张成品图（百科大图 / 立绘）另起一页，别去动主图集
+
+主图集是**烘焙脚本一次性生成**的（`bake_*.py` 从源游戏图集抽帧重排）。想在已发布的插件里
+加一张图时的正确做法是**新开一页**，而不是手工往主图集里塞帧：
+
+- 主图集那条路会踩两个坑：①lua 头写明「重跑烘焙脚本会重建、手工改动会丢」；
+  ②烘焙脚本读的是源游戏目录（本例 `Kingdom_Rush/_assets/kr1-desktop/...`），
+  **源素材被删/搬走后就再也烘不出来** ⇒ 手工塞的帧成了不可再生资产，下次谁重烘谁丢图。
+- 一页只放一帧完全合法：`a_size` 允许非方形（现有页有 `512x128`、`128x128`），
+  `f_quad = {0,0,w,h}`、`trim` 全 0、`size` == png 像素尺寸 ⇒ `ref_scale` 只由 `load_atlas` 决定。
+- 加载守 4 处，少一处就静默出问题：
+  1. `local X_ATLAS = "..."; local x_atlas_loaded = false`
+  2. `I:load_atlas(TEXTURE_SCALE, images_path, X_ATLAS)` 外面套
+     `if love.filesystem.getInfo(images_path .. "/" .. X_ATLAS .. ".lua") then` ⇒ **可缺省**
+     （插件少了这张图只是回退旧观感，不能让整座塔挂掉）
+  3. `hook.I.unload_atlas` 的拦截名单里**同步加** `or name == X_ATLAS`，否则进关卡换图集时被卸掉
+  4. `hook:unload` 里重置 `x_atlas_loaded = false`
+- 取图点必须留**回退链**：`enc_atlas_loaded and "新帧名" or (atlas_loaded and "旧帧名" or "本体兜底")`。
+  ⚠ 百科页是 `I:s(image_name)` 直接取帧，帧不存在 ⇒ `ss` 为 nil ⇒ `ss.ref_scale` 当场崩。
+- Android 端 `preload_atlas` 会把 `.png` 自动换成同名 `.astc`（存在时）⇒ 插件图集目录
+  **别留同名 astc**，否则真机拿到的是另一张图。
+- 百科入口字段（本体 `screen_map.lua`）：列表缩略图 `tower_data[i].thumb_image_name`、
+  详情大图 `tower_data[i].detail_image_name`，插件写帧名即可；注入函数要**图集加载前后各调一次**
+  （init 阶段图集没加载，先落回退帧名，加载完成后那次覆盖成真帧名）。
+- 尺寸口径：详情页 target `encyclopedia_view_size_map["tower_detail"] = 260x250`、再乘 `scale 0.7`
+  ⇒ 屏幕上约 **182x175 @768 基准**；源图 ≥276px 宽就是 1:1，再大也不会有额外收益。
+- ⭐⭐⭐ **列表小图（thumb）可以直接复用详情大图那一帧，不必另烘 82x82 小图**：
+  `create_thumb_cell`（`screen_map.lua:5468`）不按原始尺寸画 —— 先 `analyze_thumb_sprite`
+  求**不透明包围盒**，再 `G.draw(image, content_quad, inner_x, inner_y, 0, inner_w/content_w, inner_h/content_h)`
+  **拉伸填满内框**并 stencil 裁剪。tower 内框 = outer `80x76` − border `5x2` = **70x66**。
+  ⇒ 任何尺寸/比例的图都只会被拉进这个方框，**不会溢出、不用改尺寸**。
+  · 内框 `70/66 = 1.061`、本例图 `276/262 = 1.053` ⇒ 横向拉伸 0.8%，肉眼无感。
+  · 唯一变数是 `framed` 启发式：四边各扫「浅色带」（`r,g,b ≥ 170/255` 且 `a ≥ 200/255`
+    的像素占该行/列 ≥ 80%）连续 ≥2 行/列 ⇒ 判带框图，按 `crop_frac` 裁边再填外框。
+    深色/石板边缘的成品图判 `false`，走全图包围盒。**别猜，用 PIL 跑一遍四边占比**
+    （本例 top/bottom/left/right 全 0）。⚠ 若图边缘是浅色（雪地、沙地），会被误判带框裁掉一圈。
+  · 代价：`analyze_thumb_sprite` 是逐像素 `getPixel` 循环，276x262 ≈ 7.2 万次，结果按帧名缓存，
+    每次打开百科只算一次 —— 可接受，但别塞 1000px 级的图（会明显卡开页）。
+
+### ⭐⭐⭐ 百科「特技」图标：声明 size 与 quad 像素是两套口径（leaf_vein_archer 踩坑）
+
+百科塔详情页的特技图标（`detail_tower_second`，`screen_map.lua:5941-5981`）从
+`tower_menus_data[塔类型][1]` 找 `item.image`，其适配公式与渲染是**两套尺寸**：
+
+- 适配用**声明 size**：`fit = min(Tx/(ref·s1), Ty/(ref·s2))`，`image_scale = 0.65×fit`（target 58x57）；
+- 渲染 `kui.lua:668` 画的是 **f_quad 像素 × ref_scale × image_scale**。
+
+两式相除得：**最终显示宽 = quad_w × 0.65 × Tx / s1（ref_scale 约掉）** ⇒ 声明 size 必须满足
+`s1 ≈ quad_w × 1.414` 才能落回原版观感。原版帧（`_assets/kr1-desktop/images/fullhd/gui_ico.bin`，
+KRAB 格式，图集 ref=0.7111）实测：quad 58x56 px、size 82x76 ⇒ 百科显示 ≈26.7px。
+
+- ❌ 错法：把 `tower_menu_button_size_map.upgrade_power.target`（44x42，那是局内菜单
+  「可见内容」目标尺寸）抄进图集帧的 `size` ⇒ 显示 82×0.65×58/44 ≈ **70px**，
+  图标巨大压住固定在 y=110 的技能名标签（标签位置是写死的，不随图标缩）。
+- ✅ 修法：帧 `size` 改成 `quad×1.414` 取整（82x76 → `{116,107}` ⇒ 显示 26.65px，与原版 26.67px 一致）。
+  **ref_scale 不用动**（公式里约掉），像素也不用重烘。
+- 局内塔菜单**不受 size 影响**：`CriketMenuButton`（`game_gui.lua:7894`）走 `GU.measure_sprite_content`
+  按**不透明像素内容**缩放到 target，与声明 size / ref_scale 完全无关 ⇒ 同一帧两处消费，只改 size 只影响百科。
+- 拿原版帧对照的方法：按 `lib/klove/atlas_binary.lua` 的 KRAB 布局解 `gui_ico.bin`
+  （帧记录 = 名字 + u16 图集序号 + f_quad×4 + a_size×2 + trim×2 + f32 ref + size×2 + alias）。
+  ⚠ 自写解析器 size 段记得 pos+=4，笔误 +=2 会让后续全跑飞。
+
 
 ---
 
@@ -934,3 +1001,56 @@ assert(#S.SPELLS <= math.floor(list_h / (CARD_H + CARD_GAP_Y)) * CARD_COLS)
 
 本例实测：面板 920×752 / 列表 880×618 / 卡片 262×108 三列 ⇒ **8 个法术 3 行 = 366px**，
 最多能放 15 个不滚动 —— 空间很宽裕，但断言留着，第 16 个时会自己报红。
+
+## ⭐⭐⭐ 原版 UI 字符串表的键是 `_(i18n键)` 运行期算的——插件灌硬编码中文键 = 英文客户端下变「新增条目」（2026-10-25 hero_stats_enhanced 英雄殿堂）
+
+症状：英文客户端英雄殿堂 TOGGLE 特技列表中英两份并存（永恒冻土 + Eternal Permafrost…）；中文客户端一切正常。
+
+- 机制：`strings/hero_room_special.lua`（在 `_assets/kr1-desktop/strings/`）的键是 `map[_("HERO_ROOM_XXX_NAME")] = ...`。
+  zh 客户端 `_()` 算出中文键 ⇒ 插件 `m["永恒冻土"]=...` 正好**覆盖**；en 客户端算出英文键 ⇒ 中文键**新增**，列表（`screen_map.lua` `toggle_special_description`）把 map 全部键画成按钮 ⇒ 中英并存。
+- 适用于一切这类动态键表（`_()` 生成的 map）。插件想覆盖文案**必须按语言闸门**：
+
+```lua
+local ok_i18n, i18n = pcall(require, "i18n")   -- 引擎 all/i18n.lua；Alric_Overhaul 同款用法
+local function is_zh_client()
+	return ok_i18n and i18n ~= nil and i18n.current_locale == "zh-Hans"
+end
+if is_zh_client() and hrs and hrs["hero_xxx"] then ... end
+```
+
+- en 下整段跳过 = 恢复纯原版（描述数字是原版口径；要英文描述得另做翻译，量 = 每条 × 动态数字）。
+- 离线探针验证键语义（`.dsh/probes/probe_hero_stats_zh_gate.lua`）：⚠①harness 无虚拟 FS，
+  须 `package.path = "./all/?.lua;./_assets/kr1-desktop/?.lua;"..package.path` 再 `require("i18n")`；
+  ⚠②探针里循环变量别叫 `_`——会遮蔽全局 `_()` 函数（`attempt to call local '_' (a number value)`）。
+
+## ⭐⭐⭐ 局内 HUD 坐标：`sw` 不是物理宽，`hud_scale` 也不管插件按钮
+
+- 逻辑画布是**定高 768**：`sh = 768`，`sw = 768 * (w / h)`。按物理像素算横坐标，平板/宽屏上必偏。手机更窄（如 1080×2400 ⇒ `sw ≈ 345`）。
+- `hud_scale`（安卓 1.35）**只乘 `HudBottomView` 内部**；插件自己挂在 `layer_gui_hud` 上的按钮**不乘** ⇒ 用 `hud_scale` 算偏移会缩水，看着"偏了一截但没错位规律"。
+- 要跟本体按钮对齐：读本体 HUD 视图的**已算好的**坐标/尺寸，不要自己乘系数。
+
+## ⭐⭐ 塔菜单技能图标：Dove 的槽是**圆**的，IM/KR 素材是方角矩形
+
+Dove 本体塔技能按钮（`upgrade_power` 的 `image`）槽位是圆形底，图标素材必须自己带圆形 alpha：
+直接把 IM `mapui` 的 160×136 圆角矩形图标塞进去，四角会露出来（用户实测：「本体都是圆形，我们的是方形」）。
+
+烘图集时裁圆即可（`d10_bake_ui.py` 的 `round_mask()`）：
+
+```python
+mask = Image.new("L", (w*ss, h*ss), 0)                     # ss=4 超采样防锯齿
+ImageDraw.Draw(mask).ellipse([(w-d)*ss/2, (h-d)*ss/2,       # 直径 d = min(w,h)
+                              (w+d)*ss/2, (h+d)*ss/2], fill=255)
+mask = mask.resize((w, h), Image.LANCZOS)
+img.putalpha(Image.composite(img.getchannel("A"), Image.new("L", (w, h), 0), mask))
+```
+
+要点：
+
+- **直径取 `min(w,h)`**：160×136 的图 ⇒ 圆径 136，显示到 58×50 槽时圆正好填满槽高，
+  左右各剩 ~4px 透明（看起来才是"圆按钮"）。用 `min` 比缩放画布省事，布局/`ref_scale` 全不用动。
+- ⚠ **同一张图如果还被别处当方图用**（如百科缩略图铺底），要保留原图副本
+  （`pw_src`），否则缩略图四角会露透明。
+- 裁圆后图集 `.lua` **一个字节都不用改**（size / f_quad / ref_scale 全不变），只有 png 变
+  ⇒ 双端只推 png 即可。
+- 改完必须**自己把帧裁出来拼图看**（放大 2× 贴灰底），确认圆边抗锯齿正常、没有灰边/残角，
+  再交给用户实测。

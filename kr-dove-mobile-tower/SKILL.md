@@ -481,7 +481,7 @@ plugin_globals；`E:get_template` 存在（`entity_db.lua:435`）；塔菜单数
 
 ## 十、交付与验证
 
-1. 开发副本 `KingdomRushDove/mods/local/<entry>` → **必须复制**到 `%APPDATA%\LOVE\kingdom_rush_dove\plugins\<entry>`（那里是真目录、非软链；`plugin_paths.LOCAL_PLUGINS_DIR = "plugins"`）。改完 `diff -r` 两处确认一致。
+1. 开发副本 `mods/local/<entry>` → **必须复制**到 `%APPDATA%\LOVE\kingdom_rush_dove\plugins\<entry>`（那里是真目录、非软链；`plugin_paths.LOCAL_PLUGINS_DIR = "plugins"`）。改完 `diff -r` 两处确认一致。
 2. 单插件启停看各自 `config.lua`（`enabled`），`plugins/plugin_main_config.lua` 只有 `{enabled = true}` 总开关。`config.lua` 建议带 `game_version = {"kr1"}`（启动器元数据，插件运行时不读）。
 3. 语法校验：`python .workbuddy/lua_syntax_check.py <lua 文件...>`（用游戏自带 lua51.dll 真编译，把工作区与 AppData 两份一起传，顺带确认同步）。
 4. 进游戏实测清单：开局是否出现；塔菜单是否显示两个技能按钮 + "调集"（**无出售**）；点"调集"再点陆地是否走动、速度是否 ≈75px/s；移动中是否照常开火（弹幕从当前位置发出）；**脚下没有塔位底座贴图**；原版可建造的狂野魔术师是否完全正常。

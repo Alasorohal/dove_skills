@@ -5,7 +5,7 @@
     python verify_config_mapping.py <插件目录> [--balance scripts/balance.lua]
                                    [--config <entry>_config.lua] [--module <entry>]
 
-插件目录示例：KingdomRushDove/mods/local/johnny_deadeye
+插件目录示例：mods/local/johnny_deadeye
 <entry> 默认取插件目录名；配置模块名默认 "<entry>.<entry>_config"。
 
 检查项：

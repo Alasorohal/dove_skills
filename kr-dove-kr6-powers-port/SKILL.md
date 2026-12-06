@@ -315,7 +315,7 @@ insert 内 `e.render.sprites[1].prefix = "kr6_re_lvl3_" .. i`。
 
 ## 7-bis. ⭐⭐ README 是**面向玩家**的，且与自检脚本强耦合
 
-**定位**：`mods/local/kr6_powers/README.md` 面向**玩家**，风格对齐 `KingdomRushDove/mods/local/` 下
+**定位**：`mods/local/kr6_powers/README.md` 面向**玩家**，风格对齐 `mods/local/` 下
 其它插件（`ember_hero` / `hero_zezitra` / `boss_crocs_hero` / `mercenary_tavern`）：
 `一句话简介 → 功能介绍(主要特性/使用方法/游戏内配置) → 内容详情表 → 生效时机 → 已知边界 → 版本历史`。
 👉 用户 2026-10-16 明确：**避免技术介绍**、**不要版权与致谢段**（本插件非外站 mod 移植）。
@@ -373,7 +373,7 @@ python .workbuddy/compare_plugin_sync.py kr6_powers \
 - 探针清单：`verify_kr6_rain` / `verify_kr6_re` / `verify_kr6_sol` / `verify_kr6_mk` /
   `sounds` / `config_panel` / `btn_layout` / `store` / `room_static` / `hook_return`。
 - ⚠ **根目录插件（dev 在项目根 `mods/local/`）必须显式传 `--dev` / `--app`**，否则脚本按
-  `KingdomRushDove/mods/local` 找，报"dev 目录不存在"。
+  `mods/local` 找，报"dev 目录不存在"。
 - ⚠ AppData 侧 `config.lua` 的 `version` **在游戏运行时推留不住**（管理器会用内存旧记录重写）；
   **版本号由用户定，我不擅自升**，元数据 `config.lua` 一律游戏关闭后推。
 - ⚠ 探针断言"期望值"会随用户调平衡而过期 ⇒ 报 FAIL 先查代码实际值 + 问用户，别直接改代码。
@@ -391,18 +391,24 @@ python .workbuddy/compare_plugin_sync.py kr6_powers \
 
 ### 本体现在是什么样
 - **`KingdomRushDove/kr1/spell_system.lua`** = 本体法术系统，**注册表架构**（不是声明式 patch）：
-  · `SPELLS.module_names = {"kr1.spells.royal_edict", "kr1.spells.aspect_of_sol",
-    "kr1.spells.musketeers", "kr1.spells.wintersongs_wrath"}`（:25）
-  · `SPELLS:get(id)` 懒加载（id = 路径末段）、`SPELLS.registry` 缓存、`SPELLS.max_level = 6`
+  · `SPELLS.module_names` 现为 **11 条**（`kr1/spells/*`：royal_edict / regeneration_circle / sheepmorph /
+    aspect_of_sol / musketeers / wintersongs_wrath / rain_of_fire / teleportation_sigil / thunder_zapper /
+    reinforcements_kr6 / soaring_shop，`:17-29`；2.0.9.5 时只有 4 条，别照旧笔记数）
+  · `SPELLS:get(name)` 懒加载（name = 路径末段）、`SPELLS.max_level = 6`；**模块字段是 `M.name`（不是 `M.id`）**，
+    `spell_system.lua:50` 明确校验 `not spell.name ⇒ log.error("invalid spell module")`
+  · 等级：`SPELLS:compute_level(store)`（`:97-102`）= `km.clamp(1, min(store.level.max_upgrade_level or UP.max_level or GS.max_upgrade_level, 6), math.ceil(UP.levels.rain + UP.levels.reinforcements) / 2)`
+    ⇒ **受关卡科技上限约束**（旧笔记只记"火雨+援兵平均、1~6 级"）
+  · 资源：`M.resources = {game = {required_textures/plugin_required_textures/required_sounds/…}}`（场景化，
+    `all/director.lua:676-681` 经 `resources_of(spell,"game")` 读取）；旧扁平 `M.required_sounds` 已不读
   · 集成点（:4-8 注释）：`all/director.lua`（`SPELLS:set_selected` + 按选择 queue 资源）/
     `all/systems/level.lua`（热注册 + 预编译 + apply）/ `all-desktop/game_gui.lua`（Power3Button）
   · 存档字段 = **`user_data.spell_power_id`**（`kr1/data/slot_template.lua:20`）
-- **本体已实现 4 个 KR6 法术**（`kr1/spells/*.lua`）：罗索化身 / 王牌火枪手 / 皇家号令 / 冬歌之怒
-  ⇒ 与本插件**重复 3 个**（我们独有：火雨 / 援军）。
+- **本体已实现一整套 KR6 法术**（`kr1/spells/*.lua`，见上 11 条）：罗索化身 / 王牌火枪手 / 皇家号令 / 冬歌之怒 /
+  火雨 / 援军 / 再生法阵 / 变羊术 / 传送符 / 雷击者 / 升空商店 ⇒ 与本插件大面积重复，**移植前先查本体有没有**。
 - ⭐ **`module_names` 是公开字段** ⇒ 理论上插件可 `table.insert(SPELLS.module_names,
   "kr6_powers.spells.xxx")` 把法术接进本体系统（共用官方面板/存档/按钮）。
-  **这是架构级决策，未执行，等用户拍板。** 若要接，模块需满足 `spell.id` +
-  `register_templates(E)` + `apply(level)`（`:40-56` 的校验）。
+  **这是架构级决策，未执行，等用户拍板。** 若要接，模块需满足 `M.name` +
+  `register_templates(E)` + `apply(level)`（`spell_system.lua:50` 的校验）。
 
 ### ⭐⭐⭐ 本体已实现同款法术 ⇒ **mod 行为先照抄本体，别手搓**（2026-10-20 皇家号令崩溃）
 
@@ -533,12 +539,13 @@ sound_db.error play() - SOUND PowersRoyalDecreeCastLvl6 defined but sound source
 （`KR6PW_` 前缀出现前的旧症状；日志只报**第一次**碰到的 id，因为 `missing_sources_warned` 会去重）
 
 ### 根因链（必须按这个顺序读才通）
-1. **本体 2.0.9.5 自带整套 KR6 法术**：`kr1/spell_system.lua:25 SPELLS.module_names` 九个
-   `kr1.spells.*`，每个有 `M.required_sounds`（`{"spell_musketeers"}` 等），
+1. **本体自带整套 KR6 法术**：`kr1/spell_system.lua:17-29 SPELLS.module_names` 现 11 条
+   `kr1.spells.*`，每个有 `M.resources.game.required_sounds`（`{"spell_musketeers"}` 等；
+   ⚠ 2.1.0.9 前叫扁平 `M.required_sounds`，现已迁移到 `resources` 场景表），
    `_assets/kr1-desktop/sounds/sounds.lua` 里 `Powers*` **37 个 key**，
    插件 17 个音效里有 **16 个撞名**（只有自己改过名的 `KR6ReinforcementTaunt` 幸存）。
-2. **本体那批组只在"选中本体法术"时加载**：`all/director.lua:510-518`
-   `local spell = SPELLS:get_selected(); if spell then load_sound_groups(spell.required_sounds) end`。
+2. **本体那批组只在"选中本体法术"时加载**：`all/director.lua:676-681`
+   `local spell = SPELLS:get_selected(); if spell then … resources_of(spell,"game").required_sounds …`。
    玩家选的是**插件**法术 ⇒ `get_selected()` 为 nil ⇒ `spell_musketeers` 组**永远不加载**。
 3. **`sound_db.sources` 用文件名当 key**（`all/sound_db.lua:328 self.sources[fn] = {master_src}`），
    且 `source_uses[fn]` 按**文件名**做引用计数去重（`:257-264`：`if self.source_uses[fn] then +1 else 加载`）。
